@@ -1,0 +1,45 @@
+{
+  "name": "blanket-run",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "db:start": "docker compose up -d",
+    "db:init": "node --env-file-if-exists=.env --import tsx backend/src/database/init.ts",
+    "setup": "node --env-file-if-exists=.env --import tsx scripts/setup.ts",
+    "dev": "concurrently -k -n api,web \"npm run api\" \"npm run web\"",
+    "api": "node --env-file-if-exists=.env --import tsx backend/src/server.ts",
+    "web": "vite frontend --config frontend/vite.config.ts",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && vite build frontend --config frontend/vite.config.ts && node scripts/build.mjs",
+    "test": "tsx --test backend/tests/*.unit.ts",
+    "test:integration": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 backend/tests/*.integration.ts",
+    "test:e2e": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts",
+    "lint": "eslint .",
+    "format": "prettier --write backend/src backend/tests shared frontend/src e2e scripts"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.66.0",
+    "@types/aws-lambda": "^8.10.165",
+    "@types/express": "^5.0.6",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "concurrently": "^10.1.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "node": "^22.24.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "5.9",
+    "typescript-eslint": "^8.76.0"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

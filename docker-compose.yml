@@ -1,0 +1,12 @@
+services:
+  dynamodb:
+    image: aidloop-dynamodb:local
+    build: ./infrastructure
+    command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data -disableTelemetry"
+    working_dir: /home/dynamodblocal
+    ports:
+      - "127.0.0.1:${DB_PORT:-8000}:8000"
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+volumes:
+  dynamodb-data:

@@ -1,0 +1,11 @@
+node_modules/
+.env*
+!.env.example
+dist/
+.aws-sam/
+playwright-report/
+test-results/
+*.log
+.DS_Store
+*.db*
+.data/
