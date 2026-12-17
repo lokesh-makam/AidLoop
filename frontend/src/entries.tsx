@@ -1,0 +1,492 @@
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import {
+  bins,
+  label,
+  ref,
+  activeNeed,
+  unallocated,
+  finished,
+  type Resource,
+  type Delivery,
+  type Pickup,
+  type Place,
+} from "../../shared/model";
+import { useApp } from "./api";
+import { TaskActions, RequestActions } from "./Actions";
+import { Form, Field, PlaceForm } from "./Forms";
+import { date, words, item } from "./format";
+const location = (p?: Place) =>
+  p &&
+  [p.name, p.address, p.city, p.postalCode, p.hours, p.contactPerson, p.contact]
+    .filter(Boolean)
+    .join(" · ");
+type Entry = {
+  id: string;
+  title: string;
+  sub: string;
+  detail?: ReactNode;
+  status: string;
+  actions?: ReactNode;
+  when: string;
+  group?: string;
+};
+function useDirectory() {
+  const { user, data: d, send, open, busy } = useApp();
+  const point = (id: string) => d["collection-points"].find((p) => p.id === id);
+  const shelter = (id: string) => d.shelters.find((p) => p.id === id);
+  const name = (id: string) =>
+    id === user.id
+      ? "You"
+      : (d.users.find((u) => u.id === id)?.name ??
+        (id === "scheduler" ? "Scheduler" : ref(id)));
+  const person = (t: Delivery | Pickup) =>
+    t.volunteerId ? (
+      <p>
+        Assigned to {name(t.volunteerId)} · {date(t.claimedAt!)}
+        {t.status === "CLAIMED" && t.expires
+          ? " · Expires " + date(t.expires)
+          : ""}
+      </p>
+    ) : null;
+  const tasks = [...d.pickups, ...d.deliveries];
+
+  return { user, d, send, open, busy, point, shelter, name, person, tasks };
+}
+type Directory = ReturnType<typeof useDirectory>;
+function places(
+  { d, open }: Directory,
+  page: "collection-points" | "shelters",
+): Entry[] {
+  return d[page].map((p) => {
+    const stock = d.inventory.filter((s) => s.pointId === p.id);
+    const ds = d.deliveries.filter(
+      (t) => t.pointId === p.id || t.shelterId === p.id,
+    );
+    const needs = d.requests.filter(
+      (r) => r.shelterId === p.id && (activeNeed(r) || r.status === "PENDING"),
+    );
+    const isPoint = page === "collection-points";
+    return {
+      id: p.id,
+      title: p.name,
+      sub: p.city + " · " + p.contactPerson,
+      status: p.active ? "Active" : "Inactive",
+      when: p.createdAt,
+      detail: (
+        <>
+          <p>
+            {location(p)}{" "}
+            {p.latitude != null && " · " + p.latitude + ", " + p.longitude}
+          </p>
+          {isPoint ? (
+            <p>
+              {stock.reduce((n, s) => n + s.available, 0)} available ·{" "}
+              {stock.reduce((n, s) => n + s.reserved, 0)} reserved ·{" "}
+              {stock.reduce((n, s) => n + s.quarantined, 0)} quarantined ·{" "}
+              {
+                d.pickups.filter(
+                  (t) =>
+                    !finished(t) && t.lines?.some((l) => l.pointId === p.id),
+                ).length
+              }{" "}
+              pending collections ·{" "}
+              {ds.filter((t) => ["OPEN", "CLAIMED"].includes(t.status)).length}{" "}
+              pending dispatches
+            </p>
+          ) : (
+            <p>
+              {needs.length} current requests ·{" "}
+              {needs.reduce((n, r) => n + r.quantity - r.delivered, 0)}{" "}
+              outstanding · {needs.reduce((n, r) => n + r.committed, 0)}{" "}
+              allocated · {ds.filter((t) => !finished(t)).length} incoming ·{" "}
+              {ds.filter((t) => t.status === "DELIVERED").length} completed
+              deliveries
+            </p>
+          )}
+        </>
+      ),
+      actions: (
+        <button
+          onClick={() =>
+            open("Edit location", <PlaceForm point={isPoint} record={p} />)
+          }
+        >
+          Edit location
+        </button>
+      ),
+    };
+  });
+}
+const rows: Record<Resource, (directory: Directory) => Entry[]> = {
+  "collection-points": (ctx) => places(ctx, "collection-points"),
+  shelters: (ctx) => places(ctx, "shelters"),
+  pickups: ({ d, person, point }) => {
+    return d.pickups.map((p) => ({
+      id: p.id,
+      title: p.items.map(item).join(", "),
+      sub: p.donor || "Donation offer",
+      status: p.status,
+      when: p.pickupAt,
+      group: p.volunteerId,
+      detail: (
+        <>
+          {person(p)}
+          <p>{[p.contact, p.address, p.notes].filter(Boolean).join(" · ")}</p>
+          {p.lines?.map((l, i) => (
+            <p key={i}>
+              {item(l)} · {l.condition} · {point(l.pointId)?.name} {l.notes}
+            </p>
+          ))}
+        </>
+      ),
+      actions: <TaskActions task={p} />,
+    }));
+  },
+  deliveries: ({ d, person, point, shelter }) => {
+    return d.deliveries.map((t) => ({
+      id: t.id,
+      title: item(t),
+      sub: point(t.pointId)?.name + " → " + shelter(t.shelterId)?.name,
+      when: t.due,
+      status: t.status,
+      group: t.volunteerId,
+      detail: (
+        <>
+          {person(t)}
+          <p>From {location(point(t.pointId))}</p>
+          <p>To {location(shelter(t.shelterId))}</p>
+          <p>
+            Confirmed {t.received} of {t.quantity} · Request {ref(t.requestId)}{" "}
+            · {t.notes}
+          </p>
+        </>
+      ),
+      actions: <TaskActions task={t} />,
+    }));
+  },
+  requests: ({ d, point, shelter }) => {
+    return d.requests.map((r) => ({
+      id: r.id,
+      title: item(r),
+      sub:
+        shelter(r.shelterId)?.name +
+        " · " +
+        r.priority +
+        " priority" +
+        (r.change ? " · Change pending" : ""),
+      when: r.due,
+      status: r.status,
+      detail: (
+        <>
+          <p>{r.notes}</p>
+          {r.batchId &&
+            d.requests
+              .filter(
+                (other) => other.batchId === r.batchId && other.id !== r.id,
+              )
+              .map((other) => (
+                <Link key={other.id} to={"/requests/" + other.id}>
+                  Also requested · {item(other)}
+                </Link>
+              ))}
+          <p>
+            {r.quantity} requested · {r.committed} committed · {r.delivered}{" "}
+            delivered · {r.quantity - r.delivered} outstanding ·{" "}
+            {unallocated(r)} unallocated
+          </p>
+          {r.change && (
+            <b>
+              Requested change to {r.change.quantity} units · {r.change.reason}{" "}
+              · Release{" "}
+              {Math.max(0, r.committed + r.delivered - r.change.quantity)} units
+            </b>
+          )}
+          {d.allocations
+            .filter((a) => a.requestId === r.id)
+            .map((a) => (
+              <Link key={a.id} to={"/allocations/" + a.id}>
+                {point(a.pointId)?.name} · {a.quantity} {words(a.status)}
+              </Link>
+            ))}
+        </>
+      ),
+      actions: <RequestActions r={r} />,
+    }));
+  },
+  allocations: ({ d, point, shelter, user, open }) => {
+    return d.allocations.map((a) => ({
+      id: a.id,
+      title: item(a),
+      sub: point(a.pointId)?.name + " → " + shelter(a.shelterId)?.name,
+      status: a.status,
+      when: a.createdAt,
+      detail: (
+        <>
+          <Link to={"/requests/" + a.requestId}>
+            Request {ref(a.requestId)}
+          </Link>
+          <p>{a.delivered} confirmed</p>
+          {a.deliveryId && (
+            <Link to={"/deliveries/" + a.deliveryId}>
+              Delivery {ref(a.deliveryId)}
+            </Link>
+          )}
+        </>
+      ),
+      actions: user.role === "Coordinator" && a.status === "RESERVED" && (
+        <>
+          {!a.deliveryId && (
+            <button
+              className="primary"
+              onClick={() =>
+                open(
+                  "Create delivery",
+                  <Form
+                    path="deliveries"
+                    submit="Create delivery"
+                    build={(v) => ({ ...v, allocationId: a.id })}
+                  >
+                    <Field
+                      name="notes"
+                      title="Instructions"
+                      type="textarea"
+                      optional
+                    />
+                  </Form>,
+                )
+              }
+            >
+              Create delivery
+            </button>
+          )}
+          <button
+            onClick={() =>
+              open(
+                "Release reservation",
+                <Form
+                  path={"allocations/" + a.id + "/release"}
+                  question="Release this stock and cancel any associated delivery?"
+                >
+                  <Field name="reason" title="Reason" />
+                </Form>,
+              )
+            }
+          >
+            Release stock
+          </button>
+        </>
+      ),
+    }));
+  },
+  inventory: ({ d, open, point }) => {
+    return d.inventory.map((s) => {
+      function adjust(clean: boolean) {
+        open(
+          clean ? "Reinspect supplies" : "Correct available stock",
+          <Form
+            path={"inventory/" + s.id + (clean ? "/reinspect" : "/correct")}
+            question="Record this movement?"
+            build={(v) => ({ ...v, quantity: Number(v.quantity) })}
+          >
+            <Field
+              name="decision"
+              title="Action"
+              options={
+                clean
+                  ? [
+                      ["approve", "Approve after cleaning"],
+                      ["reject", "Reject"],
+                    ]
+                  : [
+                      ["add", "Add verified stock"],
+                      ["remove", "Remove stock"],
+                    ]
+              }
+            />
+            <Field
+              name="quantity"
+              title="Quantity"
+              type="number"
+              min={1}
+              max={clean ? s.quarantined : 1000000}
+            />
+            <Field name="reason" title="Reason" />
+          </Form>,
+        );
+      }
+      return {
+        id: s.id,
+        title: label(s),
+        sub:
+          point(s.pointId)?.name +
+          " · " +
+          s.reserved +
+          " reserved · " +
+          s.inTransit +
+          " in transit",
+        when: s.updatedAt,
+        status: s.available + " available",
+        detail: (
+          <div className="counts">
+            {bins.map((b) => (
+              <span key={b}>
+                {b === "inTransit" ? "in transit" : b}
+                <strong>{s[b]}</strong>
+              </span>
+            ))}
+          </div>
+        ),
+        actions: (
+          <>
+            {s.quarantined > 0 && (
+              <button onClick={() => adjust(true)}>
+                Reinspect ({s.quarantined})
+              </button>
+            )}
+            <button onClick={() => adjust(false)}>Correct stock</button>
+            <Link to={"/movements?q=" + s.id}>Movement history</Link>
+          </>
+        ),
+      };
+    });
+  },
+  discrepancies: ({ d, shelter, user, open }) => {
+    return d.discrepancies.map((i) => ({
+      id: i.id,
+      title: item(i),
+      sub: shelter(i.shelterId)?.name + " · unreceived",
+      status: i.status,
+      when: i.createdAt,
+      detail: (
+        <>
+          <Link to={"/deliveries/" + i.deliveryId}>
+            Delivery {ref(i.deliveryId)}
+          </Link>
+          <p>
+            {i.resolution} {i.reason}
+          </p>
+        </>
+      ),
+      actions: i.status === "PENDING" && user.role === "Coordinator" && (
+        <button
+          onClick={() =>
+            open(
+              "Resolve discrepancy",
+              <Form
+                path={"discrepancies/" + i.id + "/resolve"}
+                question="Confirm this resolution?"
+              >
+                <Field
+                  name="resolution"
+                  title="Disposition"
+                  options={[
+                    ["returned", "Physically returned · quarantine"],
+                    ["redeliver", "Subsequent receipt · request new code"],
+                    ["lost", "Lost"],
+                    ["damaged", "Damaged"],
+                  ]}
+                />
+                <Field name="reason" title="Reason" />
+              </Form>,
+            )
+          }
+        >
+          Resolve discrepancy
+        </button>
+      ),
+    }));
+  },
+  users: ({ d, shelter, send, busy, tasks }) => {
+    return d.users.map((u) => ({
+      id: u.id,
+      title: u.name,
+      sub: u.role + " · " + u.email,
+      status: u.active ? "Active" : "Inactive",
+      when: u.createdAt,
+      detail: (
+        <>
+          {u.shelterId && shelter(u.shelterId)?.name}
+          {tasks
+            .filter((t) => t.volunteerId === u.id)
+            .map((t) => (
+              <Link
+                key={t.id}
+                to={("items" in t ? "/pickups/" : "/deliveries/") + t.id}
+              >
+                {"items" in t ? "Pickup" : "Delivery"} {ref(t.id)} ·{" "}
+                {words(t.status)} · {date("items" in t ? t.pickupAt : t.due)}
+              </Link>
+            ))}
+        </>
+      ),
+      actions: u.role !== "Coordinator" && (
+        <button
+          disabled={busy}
+          onClick={() =>
+            send(
+              "users/" + u.id,
+              { active: !u.active },
+              "Change account access?",
+            )
+          }
+        >
+          {u.active ? "Deactivate" : "Activate"}
+        </button>
+      ),
+    }));
+  },
+  movements: ({ d, point, name }) => {
+    return d.movements.map((m) => ({
+      id: m.id,
+      title: item(m),
+      sub: m.source + " → " + m.destination + " · " + point(m.pointId)?.name,
+      status: m.destination,
+      when: m.createdAt,
+      group: m.stockId,
+      detail: (
+        <p>
+          {m.reason} · {name(m.actor)} · Reference {ref(m.entity)}
+        </p>
+      ),
+    }));
+  },
+  notifications: ({ d, busy, send }) => {
+    return d.notifications.map((n) => ({
+      id: n.id,
+      title: n.message,
+      sub: n.resource + " · " + ref(n.entity),
+      when: n.createdAt,
+      status: n.read ? "Read" : "Unread",
+      detail: d[n.resource as Resource]?.some((r) => r.id === n.entity) ? (
+        <Link to={"/" + n.resource + "/" + n.entity}>Open record</Link>
+      ) : (
+        <p>This record is no longer assigned to you.</p>
+      ),
+      actions: !n.read && (
+        <button disabled={busy} onClick={() => send("notifications/" + n.id)}>
+          Mark as read
+        </button>
+      ),
+    }));
+  },
+  audit: ({ d, name }) => {
+    return d.audit.map((a) => ({
+      id: a.id,
+      title: a.action,
+      sub: name(a.actor) + " · " + ref(a.entity),
+      when: a.createdAt,
+      status: a.resource,
+      group: a.entity,
+      detail: d[a.resource as Resource]?.some((r) => r.id === a.entity) ? (
+        <Link to={"/" + a.resource + "/" + a.entity}>Open record</Link>
+      ) : (
+        <p>Reference {a.entity}</p>
+      ),
+    }));
+  },
+};
+export function useEntries(page: Resource) {
+  const directory = useDirectory();
+  return rows[page](directory);
+}

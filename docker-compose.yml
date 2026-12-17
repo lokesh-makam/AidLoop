@@ -4,6 +4,11 @@ services:
     build: ./infrastructure
     command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data -disableTelemetry"
     working_dir: /home/dynamodblocal
+    healthcheck:
+      test: ["CMD", "curl", "-sS", "-o", "/dev/null", "--max-time", "2", "http://127.0.0.1:8000"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
     ports:
       - "127.0.0.1:${DB_PORT:-8000}:8000"
     volumes:

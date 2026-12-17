@@ -1,0 +1,145 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Blanket Run relief operations
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    Timeout: 28
+    MemorySize: 512
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref Operations
+        NODE_ENV: production
+Resources:
+  Operations:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      AttributeDefinitions:
+        - { AttributeName: kind, AttributeType: S }
+        - { AttributeName: id, AttributeType: S }
+        - { AttributeName: owner, AttributeType: S }
+        - { AttributeName: groupKey, AttributeType: S }
+        - { AttributeName: sortKey, AttributeType: S }
+      KeySchema:
+        - { AttributeName: kind, KeyType: HASH }
+        - { AttributeName: id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: owner
+          KeySchema:
+            - { AttributeName: owner, KeyType: HASH }
+            - { AttributeName: sortKey, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: groupKey
+          KeySchema:
+            - { AttributeName: groupKey, KeyType: HASH }
+            - { AttributeName: sortKey, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+  Pool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AdminCreateUserConfig:
+        AllowAdminCreateUserOnly: true
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 12
+  WebClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref Pool
+      GenerateSecret: false
+      PreventUserExistenceErrors: ENABLED
+      ExplicitAuthFlows: [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Auth:
+        DefaultAuthorizer: Cognito
+        Authorizers:
+          Cognito:
+            IdentitySource: '$request.header.Authorization'
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.${AWS::URLSuffix}/${Pool}
+              audience: [!Ref WebClient]
+  OtpKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+  Application:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/
+      Handler: lambda.handler
+      Environment:
+        Variables:
+          OTP_KEY: !Sub '{{resolve:secretsmanager:${OtpKey}:SecretString}}'
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:DescribeTable, dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
+              Resource: [!GetAtt Operations.Arn, !Sub '${Operations.Arn}/index/*']
+      Events:
+        Requests:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /api/{proxy+}
+            Method: ANY
+  Scheduler:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ../backend/dist/
+      Handler: lambda.scheduled
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:Query, dynamodb:GetItem, dynamodb:PutItem, dynamodb:ConditionCheckItem]
+              Resource: !GetAtt Operations.Arn
+      Events:
+        Minute:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+  ApplicationLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Application}'
+      RetentionInDays: 30
+  ReminderLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${Scheduler}'
+      RetentionInDays: 30
+  NotificationsTopic:
+    Type: AWS::SNS::Topic
+  Hosting:
+    Type: AWS::Amplify::App
+    Properties:
+      Name: !Sub '${AWS::StackName}-web'
+      Platform: WEB
+      CustomRules:
+        - Source: '/api/<*>'
+          Target: !Sub 'https://${Api}.execute-api.${AWS::Region}.${AWS::URLSuffix}/api/<*>'
+          Status: '200'
+        - Source: '/<*>'
+          Target: '/index.html'
+          Status: '404-200'
+Outputs:
+  TableName: { Value: !Ref Operations }
+  UserPool: { Value: !Ref Pool }
+  Client: { Value: !Ref WebClient }
+  AmplifyApp: { Value: !Ref Hosting }
+  NotificationTopic: { Value: !Ref NotificationsTopic }
+  HttpApi: { Value: !Ref Api }

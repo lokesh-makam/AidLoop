@@ -1,0 +1,91 @@
+import { deliveries, resolve } from "../services/deliveries";
+import { mark } from "../services/views";
+import type { Express } from "express";
+import { transaction, role } from "../auth/http";
+import { Problem } from "../errors";
+import { directory, pickups, inventory } from "../services/collection";
+import { Operation, revision } from "../services/operations";
+import { allocations, requests, preview, change } from "../services/requests";
+import { recommendations } from "../services/planner";
+import { must } from "../repositories/store";
+import { allowed } from "../errors";
+export function mountOperations(app: Express) {
+  app.get("/api/allocations/recommend", async (req, res) => {
+    role(req, "Coordinator");
+    res.json(await recommendations((await revision()).number));
+  });
+  app.post("/api/requests/:id/preview", async (req, res) => {
+    role(req, "Shelter", "Coordinator");
+    const r = await must("requests", req.params.id);
+    allowed(
+      req.member.role === "Coordinator" || req.member.shelterId === r.shelterId,
+    );
+    const { release, quantity, reservations } = await preview(
+      r,
+      change.parse(req.body).quantity,
+    );
+    let remaining = release,
+      deliveries = 0;
+    for (const a of reservations) {
+      if (remaining > 0 && a.deliveryId) deliveries++;
+      remaining -= a.quantity;
+    }
+    res.json({ release, quantity, deliveries, version: r.version });
+  });
+  app.post("/api/:resource{/:id}{/:action}", async (req, res) => {
+    const { resource, id, action } = req.params;
+    if (
+      action &&
+      ["users", "shelters", "collection-points", "notifications"].includes(
+        resource,
+      )
+    )
+      throw new Problem(404, "Unknown endpoint.");
+    if (
+      !id &&
+      ["inventory", "allocations", "notifications", "discrepancies"].includes(
+        resource,
+      )
+    )
+      throw new Problem(400, "Missing record identifier.");
+    if (id && id.length > 160) throw new Problem(400, "Invalid identifier.");
+    const op = new Operation(transaction(req), req.member);
+    let result: unknown;
+    switch (resource) {
+      case "deliveries":
+        result = await deliveries(op, id, action, req.body);
+        break;
+      case "discrepancies":
+        if (action !== "resolve")
+          throw new Problem(404, "Unknown discrepancy action.");
+        result = await resolve(op, id!, req.body);
+        break;
+      case "notifications":
+        result = await mark(op.tx, req.member, id!);
+        break;
+      case "users":
+      case "collection-points":
+      case "shelters":
+        result = await directory(op, resource, id, req.body);
+        break;
+      case "pickups":
+        result = await pickups(op, id, action, req.body);
+        break;
+      case "requests":
+        result = await requests(op, id, action, req.body);
+        break;
+      case "inventory":
+        result = await inventory(op, id!, action!, req.body);
+        break;
+      case "allocations":
+        result = await allocations(op, id!, action!, req.body);
+        break;
+      default:
+        throw new Problem(404, "Unknown endpoint.");
+    }
+    await op.tx.commit();
+    res
+      .status(id ? 200 : 201)
+      .json(typeof result === "string" ? { id: result } : result);
+  });
+}

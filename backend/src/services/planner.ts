@@ -1,0 +1,116 @@
+import {
+  activeNeed,
+  priorities,
+  unallocated,
+  type Need,
+  type Place,
+  type Stock,
+  type Proposal,
+} from "../../../shared/model";
+import { sha, list } from "../repositories/store";
+import { check } from "../errors";
+type Coordinates = Pick<Place, "latitude" | "longitude">;
+export function distance(a: Coordinates, b: Coordinates) {
+  if (
+    a.latitude == null ||
+    a.longitude == null ||
+    b.latitude == null ||
+    b.longitude == null
+  )
+    return undefined;
+  const rad = Math.PI / 180;
+  const h =
+    Math.sin(((b.latitude - a.latitude) * rad) / 2) ** 2 +
+    Math.cos(a.latitude * rad) *
+      Math.cos(b.latitude * rad) *
+      Math.sin(((b.longitude - a.longitude) * rad) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+export function plan(
+  needs: Need[],
+  inventory: Stock[],
+  points: Place[],
+  shelters: Place[],
+  revision: number,
+): Proposal[] {
+  const stock = inventory.map((s) => ({ ...s }));
+  const queue = needs
+    .filter(
+      (n) =>
+        activeNeed(n) &&
+        !n.change &&
+        unallocated(n) > 0 &&
+        shelters.some((s) => s.id === n.shelterId && s.active),
+    )
+    .sort(
+      (a, b) =>
+        priorities.indexOf(a.priority) - priorities.indexOf(b.priority) ||
+        Date.parse(a.due) - Date.parse(b.due) ||
+        a.createdAt.localeCompare(b.createdAt) ||
+        a.id.localeCompare(b.id),
+    );
+  return queue.map((need) => {
+    const destination = shelters.find((s) => s.id === need.shelterId)!;
+    const candidates = stock.flatMap((s) => {
+      const point = points.find((p) => p.id === s.pointId && p.active);
+      if (
+        !point ||
+        !s.available ||
+        s.category !== need.category ||
+        s.size !== need.size ||
+        s.supply !== need.supply
+      )
+        return [];
+      return [{ s, km: distance(point, destination) }];
+    });
+    const proximity = candidates.every((c) => c.km != null);
+    candidates.sort(
+      (a, b) =>
+        (proximity ? a.km! - b.km! : 0) ||
+        b.s.available - a.s.available ||
+        a.s.id.localeCompare(b.s.id),
+    );
+    let shortage = unallocated(need);
+    const sources: Proposal["sources"] = [];
+    for (const { s, km } of candidates) {
+      if (!shortage) break;
+      const quantity = Math.min(shortage, s.available);
+      const reason =
+        (proximity
+          ? km!.toFixed(1) + " km straight-line"
+          : "Missing coordinates · highest available stock") +
+        " · " +
+        s.available +
+        " available";
+      sources.push({ stockId: s.id, pointId: s.pointId, quantity, reason });
+      s.available -= quantity;
+      shortage -= quantity;
+    }
+    const token = sha(JSON.stringify([revision, need.id, sources, shortage]));
+    const declined = need.declined === token;
+    if (declined)
+      for (const source of sources)
+        stock.find((s) => s.id === source.stockId)!.available +=
+          source.quantity;
+    return { need, sources, shortage, token, declined };
+  });
+}
+export async function recommendations(rev: number, pending?: Need) {
+  const data = await Promise.all([
+    list("requests"),
+    list("inventory"),
+    list("collection-points"),
+    list("shelters"),
+  ]);
+  if (pending)
+    data[0] = data[0].map((r) => (r.id === pending.id ? pending : r));
+  return plan(...data, rev);
+}
+export function match(proposals: Proposal[], token: string) {
+  const proposal = proposals.find((p) => p.token === token);
+  check(
+    proposal && !proposal.declined && proposal.sources.length,
+    "Proposal expired. Generate a new recommendation.",
+  );
+  return proposal;
+}

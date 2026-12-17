@@ -7,7 +7,7 @@
     "backend"
   ],
   "scripts": {
-    "db:start": "docker compose up -d",
+    "db:start": "docker compose up -d --build --wait",
     "db:init": "node --env-file-if-exists=.env --import tsx backend/src/database/init.ts",
     "setup": "node --env-file-if-exists=.env --import tsx scripts/setup.ts",
     "dev": "concurrently -k -n api,web \"npm run api\" \"npm run web\"",
@@ -15,7 +15,7 @@
     "web": "vite frontend --config frontend/vite.config.ts",
     "typecheck": "tsc --noEmit",
     "build": "npm run typecheck && vite build frontend --config frontend/vite.config.ts && node scripts/build.mjs",
-    "test": "tsx --test backend/tests/*.unit.ts",
+    "test": "node --import tsx --test backend/tests/*.unit.ts",
     "test:integration": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 backend/tests/*.integration.ts",
     "test:e2e": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts",
     "lint": "eslint .",
