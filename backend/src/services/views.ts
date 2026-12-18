@@ -1,4 +1,5 @@
 import {
+  approved,
   type User,
   type Records,
   type Resource,
@@ -13,7 +14,8 @@ import { get, list, must, row, type Tx } from "../repositories/store";
 import { publicUser } from "../auth/password";
 import { allowed, check } from "../errors";
 export function audiences(u: User) {
-  return [u.id, u.shelterId ?? u.role];
+  if (!approved(u) || u.role === "Donor") return [u.id];
+  return [u.id, u.role === "Shelter" ? u.shelterId! : u.role];
 }
 export async function notifications(user: User) {
   const marker = await get("reads", user.id);
@@ -147,12 +149,15 @@ export async function view(
 ): Promise<Records[Resource][]> {
   const admin = user.role === "Coordinator";
   const volunteer = user.role === "Volunteer";
-  const shelter = user.shelterId;
+  const shelter = user.role === "Shelter" ? user.shelterId : undefined;
   if (k === "notifications") return notifications(user);
+  allowed(approved(user) && user.role !== "Donor");
   if (k === "users") {
     allowed(admin);
     return (await list(k)).map(publicUser);
   }
+  if (admin && k === "inventory")
+    return (await list("inventory")).map((s) => ({ ...s, ledger: undefined }));
   if (admin) return list(k);
   switch (k) {
     case "audit":
@@ -168,7 +173,16 @@ export async function view(
       return (work?.pickups ?? (await list(k)))
         .filter((p) => p.status === "OPEN" || p.volunteerId === user.id)
         .map((p): Pickup => {
-          if (privateAccess(user, p)) return p;
+          if (privateAccess(user, p))
+            return p.offerId && p.status !== "CLAIMED"
+              ? {
+                  ...p,
+                  donor: undefined,
+                  contact: undefined,
+                  address: undefined,
+                  notes: undefined,
+                }
+              : p;
           return {
             id: p.id,
             createdAt: p.createdAt,
@@ -209,8 +223,9 @@ export async function view(
     case "collection-points": {
       if (volunteer)
         return (work ?? (await volunteerWork(user)))["collection-points"];
+      allowed(shelter);
       const ids = new Set(
-        (await list("allocations"))
+        (await list("allocations", "groupKey", shelter))
           .filter((a) => a.shelterId === shelter)
           .map((a) => a.pointId),
       );
@@ -227,11 +242,13 @@ export async function snapshot(user: User) {
   const data = await Promise.all(
     resources.map(async (k) => {
       const restricted =
-        user.role !== "Coordinator" &&
-        (["users", "inventory", "movements"].includes(k) ||
-          (user.role === "Volunteer"
-            ? ["requests", "allocations", "discrepancies"].includes(k)
-            : k === "pickups"));
+        user.role === "Donor"
+          ? k !== "notifications"
+          : user.role !== "Coordinator" &&
+            (["users", "inventory", "movements"].includes(k) ||
+              (user.role === "Volunteer"
+                ? ["requests", "allocations", "discrepancies"].includes(k)
+                : k === "pickups"));
       const records =
         restricted || k === "movements" || k === "audit"
           ? []
@@ -242,7 +259,10 @@ export async function snapshot(user: User) {
       ];
     }),
   );
-  return Object.fromEntries(data);
+  return {
+    ...Object.fromEntries(data),
+    receipts: user.role === "Coordinator" ? await list("receipts") : [],
+  };
 }
 export function resource(input: string): Resource {
   const key = resources.find((k) => k === input);

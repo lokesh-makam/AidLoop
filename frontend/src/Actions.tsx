@@ -28,7 +28,7 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
   const mine = user.id === t.volunteerId;
   return (
     <>
-      {admin && pickup && t.status === "OPEN" && (
+      {admin && pickup && !t.offerId && t.status === "OPEN" && (
         <button onClick={() => open("Edit donation", <PickupForm edit={t} />)}>
           Edit donation
         </button>
@@ -135,7 +135,13 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
 function Handoff({ delivery: d }: { delivery: Delivery }) {
   const { open, data } = useApp();
   const options = data.users
-    .filter((u) => u.role === "Volunteer" && u.active && u.id !== d.volunteerId)
+    .filter(
+      (u) =>
+        u.role === "Volunteer" &&
+        (!u.approval || u.approval === "APPROVED") &&
+        u.active &&
+        u.id !== d.volunteerId,
+    )
     .map((u) => [u.id, u.name] as const);
   if (!options.length)
     return <p>Activate another volunteer to transfer custody.</p>;

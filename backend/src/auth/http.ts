@@ -1,3 +1,8 @@
+import { mountDemo } from "../services/demo";
+import { demoScope } from "../repositories/store";
+import { publicNeeds } from "../services/offers";
+import { publicProfile } from "../services/organisation";
+import { mountRegistration, mountAccounts } from "./accounts";
 import type { Request, Response, Express } from "express";
 import { randomBytes, createHmac } from "node:crypto";
 import { z } from "zod";
@@ -18,6 +23,7 @@ declare module "express-serve-static-core" {
   interface Request {
     member: Member;
     identity?: string;
+    gatewayIp?: string;
     sessionId?: string;
   }
 }
@@ -60,6 +66,7 @@ export async function replay(req: Request, res: Response) {
   const code = req.path.endsWith("/generate-code");
   res.status(409).json({
     processed: true,
+    id: prior.resultId,
     regenerate: code,
     error: code
       ? "Code issued. Generate a fresh code to replace the lost response."
@@ -84,6 +91,9 @@ async function signIn(req: Request, res: Response) {
     "Incorrect credentials or inactive account.",
     401,
   );
+  await session(res, member);
+}
+async function session(res: Response, member: Member) {
   const token = randomBytes(32).toString("hex");
   const expires = Date.now() + sessionHours * 3600000;
   const tx = new Tx();
@@ -99,6 +109,9 @@ async function signIn(req: Request, res: Response) {
     .json(publicUser(member));
 }
 async function authenticate(req: Request) {
+  const demo = demoScope.getStore()?.session;
+  if (demo)
+    return { ...(await must("users", demo.identities[demo.role])), demo: true };
   if (cloud) {
     check(req.identity, "Cognito authorization required.", 401);
     const binding = await get("emails", sha("cognito:" + req.identity));
@@ -134,6 +147,14 @@ export function mountAuth(app: Express) {
     }
     next();
   });
+  if (!cloud) mountDemo(app, cookie, options);
+  app.get("/api/public/organisation", async (_req, res) => {
+    res.json(await publicProfile());
+  });
+  app.get("/api/public/needs{/:id}", async (req, res) => {
+    res.json(await publicNeeds(req.params.id));
+  });
+  mountRegistration(app, session);
   if (!cloud) {
     app.post("/api/auth/login", signIn);
     app.get("/api/auth/session", async (req, res) => {
@@ -150,38 +171,40 @@ export function mountAuth(app: Express) {
     next();
   });
   app.get("/api/auth/me", (req, res) => res.json(publicUser(req.member)));
-  if (cloud) return;
-  app.post("/api/auth/logout", async (req, res) => {
-    const tx = new Tx();
-    tx.remove("sessions", await must("sessions", req.sessionId!));
-    await tx.commit();
-    res.clearCookie(cookie, options).json({ ok: true });
-  });
-  app.post("/api/auth/change-password", async (req, res) => {
-    const body = z
-      .object({ current: login.shape.password, password })
-      .parse(req.body);
-    await rate("password" + req.member.id, 6, 300);
-    check(
-      await verify(body.current, req.member.hash),
-      "Incorrect current password.",
-      400,
-    );
-    if (await replay(req, res)) return;
-    const tx = transaction(req);
-    tx.put("users", {
-      ...req.member,
-      epoch: req.member.epoch + 1,
-      hash: await hash(body.password),
+  if (!cloud) {
+    app.post("/api/auth/logout", async (req, res) => {
+      const tx = new Tx();
+      tx.remove("sessions", await must("sessions", req.sessionId!));
+      await tx.commit();
+      res.clearCookie(cookie, options).json({ ok: true });
     });
-    tx.put("audit", {
-      ...row(),
-      resource: "users",
-      entity: req.member.id,
-      actor: req.member.id,
-      action: "Password changed",
+    app.post("/api/auth/change-password", async (req, res) => {
+      const body = z
+        .object({ current: login.shape.password, password })
+        .parse(req.body);
+      await rate("password" + req.member.id, 6, 300);
+      check(
+        await verify(body.current, req.member.hash),
+        "Incorrect current password.",
+        400,
+      );
+      if (await replay(req, res)) return;
+      const tx = transaction(req);
+      tx.put("users", {
+        ...req.member,
+        epoch: req.member.epoch + 1,
+        hash: await hash(body.password),
+      });
+      tx.put("audit", {
+        ...row(),
+        resource: "users",
+        entity: req.member.id,
+        actor: req.member.id,
+        action: "Password changed",
+      });
+      await tx.commit();
+      res.clearCookie(cookie, options).json({ ok: true });
     });
-    await tx.commit();
-    res.clearCookie(cookie, options).json({ ok: true });
-  });
+  }
+  mountAccounts(app);
 }

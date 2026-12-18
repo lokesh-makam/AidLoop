@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import {
   createContext,
   useContext,
@@ -8,8 +9,8 @@ import {
 } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { X, AlertCircle, CheckCircle2 } from "lucide-react";
-import type { User, Records, Resource } from "../../shared/model";
-export type Data = { [K in Resource]: Records[K][] };
+import type { User, Records, Resource, Pickup } from "../../shared/model";
+export type Data = { [K in Resource]: Records[K][] } & { receipts: Pickup[] };
 export class HttpError extends Error {
   constructor(
     public status: number,
@@ -46,7 +47,7 @@ export async function api<T>(
     result?.processed === true &&
     !result.regenerate
   )
-    return { processed: true } as T;
+    return { processed: true, id: result.id } as T;
   if (!response.ok)
     throw new HttpError(
       response.status,
@@ -76,7 +77,9 @@ export async function api<T>(
     (result &&
       ["auth/session", "auth/login"].includes(path) &&
       (!result.id ||
-        !["Coordinator", "Volunteer", "Shelter"].includes(result.role)))
+        !["Coordinator", "Volunteer", "Shelter", "Donor"].includes(
+          result.role,
+        )))
   )
     throw Error("Invalid API response. Retry or check the API server.");
   return result;
@@ -151,6 +154,7 @@ export function Provider({
   children,
 }: Pick<Workspace, "data" | "user"> & { children: ReactNode }) {
   const cache = useQueryClient();
+  const nav = useNavigate();
   const [dialog, setDialog] = useState<{
     title: string;
     content: ReactNode;
@@ -205,6 +209,8 @@ export function Provider({
     for (let attempt = 0; ; attempt++) {
       try {
         const value = await api<{
+          id?: string;
+          token?: string;
           code?: string;
           expires?: number;
           processed?: boolean;
@@ -228,11 +234,45 @@ export function Provider({
     onSuccess: async (result, { path }) => {
       setError(undefined);
       if (path.startsWith("auth/")) {
-        cache.setQueryData(["me"], null);
-        cache.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+        window.location.replace("/login");
         return;
       }
-      if (result.code)
+      if (result.token) {
+        const link = window.location.origin + "/reset-password#" + result.token;
+        setDialog({
+          title: "Private account link",
+          content: (
+            <div className="stack">
+              <p>
+                Verify the recipient and share this link privately. It works
+                once and expires {new Date(result.expires!).toLocaleString()}.
+                No email was sent.
+              </p>
+              <label>
+                Account link
+                <input
+                  readOnly
+                  value={link}
+                  onFocus={(e) => e.target.select()}
+                />
+              </label>
+              <button
+                onClick={async (e) => {
+                  const el = e.currentTarget;
+                  try {
+                    await navigator.clipboard.writeText(link);
+                    el.textContent = "Copied";
+                  } catch {
+                    el.textContent = "Select and copy the link above";
+                  }
+                }}
+              >
+                Copy link
+              </button>
+            </div>
+          ),
+        });
+      } else if (result.code)
         setDialog({
           title: "Delivery confirmation",
           content: (
@@ -257,13 +297,24 @@ export function Provider({
             : "Changes saved",
         );
       }
+      if (path === "offers" && result.id)
+        nav("/offers/" + result.id + "?submitted=1", { replace: true });
       await cache.invalidateQueries({
         predicate: (q) =>
           q.queryKey[0] === "records" ||
           (!path.startsWith("notifications/") &&
-            ["recommendations", "history", "timeline"].includes(
-              String(q.queryKey[0]),
-            )),
+            [
+              "recommendations",
+              "history",
+              "timeline",
+              "offers",
+              "needs",
+              "profile",
+              "campaigns",
+              "tracking",
+              "guide",
+              "batches",
+            ].includes(String(q.queryKey[0]))),
       });
     },
     onError: (err) => {

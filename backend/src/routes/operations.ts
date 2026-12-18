@@ -1,3 +1,4 @@
+import { offers, campaigns } from "../services/offers";
 import { deliveries, resolve } from "../services/deliveries";
 import { mark } from "../services/views";
 import type { Express } from "express";
@@ -37,8 +38,20 @@ export function mountOperations(app: Express) {
       version: r.version,
     });
   });
-  app.post("/api/:resource{/:id}{/:action}", async (req, res) => {
+  app.route("/api/:resource{/:id}{/:action}").all(async (req, res, next) => {
+    if (
+      req.method !== "POST" &&
+      !(
+        req.method === "PATCH" &&
+        req.params.resource === "campaigns" &&
+        req.params.id &&
+        !req.params.action
+      )
+    )
+      return next();
     const { resource, id, action } = req.params;
+    if (resource !== "notifications" && resource !== "offers")
+      role(req, "Coordinator", "Volunteer", "Shelter");
     if (
       action &&
       ["users", "shelters", "collection-points", "notifications"].includes(
@@ -58,6 +71,17 @@ export function mountOperations(app: Express) {
     const op = new Operation(transaction(req), req.member);
     let result: unknown;
     switch (resource) {
+      case "offers":
+        result = await offers(op, id, action, req.body);
+        break;
+      case "campaigns":
+        result = await campaigns(op, id, action, req.body);
+        break;
+      case "receipts":
+        role(req, "Coordinator");
+        if (!id) throw new Problem(400, "Missing receipt.");
+        result = await pickups(op, id, action, req.body, true);
+        break;
       case "deliveries":
         result = await deliveries(op, id, action, req.body);
         break;
@@ -89,6 +113,8 @@ export function mountOperations(app: Express) {
       default:
         throw new Problem(404, "Unknown endpoint.");
     }
+    if (resource === "offers" && typeof result === "string")
+      op.tx.result(result);
     try {
       await op.tx.commit();
     } catch (e) {

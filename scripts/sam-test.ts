@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import assert from "node:assert/strict";
+import { org, profile } from "../backend/tests/scenarios";
 import { fixture, secret } from "../backend/tests/fixture";
 import type { Proposal } from "../shared/model";
 function composeNetwork() {
@@ -93,10 +94,10 @@ try {
   const { row, sha, Tx, list, must } =
     await import("../backend/src/repositories/store");
   const { addUser } = await import("../backend/src/auth/password");
-  async function gateway(userId: string) {
+  async function gateway(userId?: string) {
     const tx = new Tx(),
       sub = randomUUID();
-    tx.put("emails", { ...row(sha("cognito:" + sub)), userId });
+    if (userId) tx.put("emails", { ...row(sha("cognito:" + sub)), userId });
     await tx.commit();
     return (path: string, body?: unknown, status = 200) => {
       const rawPath = "/api/" + path,
@@ -113,7 +114,7 @@ try {
           "content-type": "application/json",
         },
         requestContext: {
-          authorizer: { jwt: { claims: { sub } } },
+          authorizer: userId ? { jwt: { claims: { sub } } } : undefined,
           http: {
             method,
             path: rawPath,
@@ -138,6 +139,32 @@ try {
     };
   }
   const admin = await gateway((await f.admin("auth/me")).id);
+  const guest = await gateway();
+  guest("dashboard", undefined, 401);
+  admin("organisation", org);
+  assert.equal(guest("public/organisation").profile.name, org.name);
+  const password = secret();
+  const person = guest(
+    "auth/register/donor",
+    { email: "samhiker@example.org", password, confirm: password, profile },
+    201,
+  );
+  const donor = await gateway(person.id);
+  donor("inventory", undefined, 403);
+  const personV = guest(
+    "auth/register/volunteer",
+    {
+      email: "pending@example.org",
+      password,
+      confirm: password,
+      profile: { ...profile, localities: "North" },
+    },
+    201,
+  );
+  const pending = await gateway(personV.id);
+  pending("dashboard", undefined, 403);
+  admin("applications/" + personV.id, { version: 1, decision: "APPROVED" });
+  assert.ok(pending("dashboard").pickups);
   const place = {
     name: "Distribution centre",
     address: "1 Example Lane",
@@ -170,6 +197,36 @@ try {
   v("inventory", undefined, 403);
   const due = new Date(Date.now() + 3600000).toISOString(),
     item = { category: "Blankets", quantity: 20 };
+  const campaign = admin(
+    "campaigns",
+    {
+      ...item,
+      title: "Warm nights",
+      description: "Winter appeal",
+      priority: "Critical",
+      area: "North",
+      due,
+    },
+    201,
+  );
+  assert.equal(guest("public/needs")[0].id, campaign.id);
+  const offer = donor(
+    "offers",
+    {
+      method: "Pickup",
+      items: [{ ...item, condition: "Good" }],
+      campaignId: campaign.id,
+      area: "East",
+      city: "North",
+      contact: profile.phone,
+      address: "1 Private Place",
+      scheduled: due,
+    },
+    201,
+  );
+  admin("offers/" + offer.id + "/accept", { pointId, version: 1 });
+  assert.equal(donor("offers/" + offer.id).status, "SCHEDULED");
+  assert.equal((await list("inventory")).length, 0);
   const { id } = admin(
     "pickups",
     {
@@ -223,6 +280,8 @@ try {
   assert.equal((await must("allocations", a.id)).status, "CLOSED");
   assert.equal((await must("deliveries", task.id)).status, "DELIVERED");
   assert.equal((await list("otp")).length, 0);
+  const [lot] = admin("batches/" + stock.id);
+  assert.deepEqual([lot.available, lot.delivered], [5, 15]);
   assert.equal((await list("movements")).length, 4);
   assert.equal(invoke({}, "Scheduler").ok, true);
   console.log(

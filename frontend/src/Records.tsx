@@ -23,10 +23,12 @@ export function Records({
   page,
   id,
   inspection = false,
+  quarantine = false,
 }: {
   page: Resource;
   id?: string;
   inspection?: boolean;
+  quarantine?: boolean;
 }) {
   const { user, busy, send, data } = useApp();
   const nav = useNavigate(),
@@ -73,7 +75,11 @@ export function Records({
   });
   const entries = useEntries(
     page,
-    history ? { [page]: remote.data?.items ?? [] } : undefined,
+    history
+      ? { [page]: remote.data?.items ?? [] }
+      : quarantine
+        ? { inventory: data.inventory.filter((s) => s.quarantined > 0) }
+        : undefined,
   );
   if (history && remote.error)
     return <Failure error={remote.error} retry={remote.refetch} />;

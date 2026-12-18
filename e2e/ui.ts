@@ -97,6 +97,8 @@ export async function ui(browser: Browser, f: Scenario) {
     await p.locator("input[name=email]").fill(email);
     await p.locator("input[name=password]").fill(password);
     await button(p, "Sign in").click();
+    await expect(p.locator("h1")).toHaveText(/Inventory|Access denied/);
+    await p.locator("aside a").filter({ hasText: "Overview" }).click();
     await expect(p.locator(".metrics")).toBeVisible();
     await p.reload();
     await expect(p.locator(".metrics")).toBeVisible();
@@ -307,7 +309,7 @@ export async function ui(browser: Browser, f: Scenario) {
     ["Shelter", s, shelterPages],
   ] as const) {
     await page.setViewportSize({ width: 1280, height: 800 });
-    await go(page, "");
+    await go(page, actor.toLowerCase());
     if (actor === "Volunteer")
       await page.evaluate(() => {
         localStorage.setItem("role", "Coordinator");
@@ -319,8 +321,10 @@ export async function ui(browser: Browser, f: Scenario) {
         await expect(page.locator("h1")).toHaveText("Access denied");
         continue;
       }
-      await page.locator('aside a[href="/' + path + '"]').click();
-      await expect(page).toHaveURL(url + "/" + path);
+      await page
+        .locator('aside a[href="/' + (path || actor.toLowerCase()) + '"]')
+        .click();
+      await expect(page).toHaveURL(url + "/" + (path || actor.toLowerCase()));
       if (path === "profile")
         await expect(
           page.getByRole("heading", { name: "Account settings" }),

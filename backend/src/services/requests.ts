@@ -257,6 +257,7 @@ async function release(
     n,
     a.id,
     reason,
+    { allocation: a },
   );
   op.tx.put("allocations", a);
   op.event(
@@ -352,6 +353,7 @@ export async function allocations(
         a.quantity,
         a.id,
         "Reservation approved",
+        { allocation: a },
       );
       op.tx.put("allocations", a);
       r.committed += a.quantity;

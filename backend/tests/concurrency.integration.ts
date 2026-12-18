@@ -429,9 +429,16 @@ test("database contention and conservation", async (t) => {
       );
       await reconcile();
       const [issueRecord] = await list("discrepancies");
+      let left = 5;
+      const identified = r.parts!.map((part) => {
+        const returned = Math.min(left, part.quantity);
+        left -= returned;
+        return { id: part.id, returned, lost: 0, damaged: 0 };
+      });
       const resolve = (actor: typeof a) =>
         actor("discrepancies/" + issueRecord.id + "/resolve", {
           resolution: "returned",
+          identified,
           reason: "Count verified",
         });
       await winner([resolve(a), resolve(b)]);

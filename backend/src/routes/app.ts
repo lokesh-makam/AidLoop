@@ -1,3 +1,4 @@
+import { mountOrganisation } from "../services/organisation";
 import { reports } from "./reports";
 import { get } from "../repositories/store";
 import { mountRead } from "./read";
@@ -9,12 +10,17 @@ import { z } from "zod";
 import { describe } from "../database/db";
 import { Problem } from "../errors";
 export const app = express();
+app.enable("case sensitive routing");
 app.use(helmet(), express.json({ limit: "96kb" }));
 app.use((_req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
 app.get("/api/health", async (_req, res) => {
+  if (_req.headers.cookie?.includes("blanket_session=demo.")) {
+    res.json({ ready: true, setup: false });
+    return;
+  }
   try {
     const ready = (await describe()).Table?.TableStatus === "ACTIVE";
     res
@@ -70,6 +76,7 @@ export const errors: ErrorRequestHandler = (e, _req, res, _next) => {
   }
 };
 mountAuth(app);
+mountOrganisation(app);
 mountOperations(app);
 reports(app);
 mountRead(app);

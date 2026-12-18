@@ -44,3 +44,14 @@ export async function user(
   const { id } = await call("auth/login", { email, password });
   return { call, id, email, password };
 }
+export const profile = { name: "Morgan", phone: "+12025550123", city: "North" };
+export const org = {
+  ...profile,
+  description: "Winter clothing distribution",
+  email: "relief@example.org",
+  areas: "Central",
+  categories: ["Blankets", "Gloves"],
+  pickup: true,
+  general: true,
+  version: 0,
+};

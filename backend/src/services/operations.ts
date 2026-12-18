@@ -10,6 +10,7 @@ import {
   type Need,
   type Row,
 } from "../../../shared/model";
+import { Batches, type Trace } from "./batches";
 import { config } from "../config";
 import { check, allowed, Problem } from "../errors";
 import { Tx, get, must, row, sha, now } from "../repositories/store";
@@ -78,11 +79,12 @@ export function requireState(
   );
 }
 export class Operation {
+  batches = new Batches();
   private cache = new Map<string, Stock>();
   private revision?: Awaited<ReturnType<typeof revision>>;
   constructor(
     public tx: Tx,
-    public user: Pick<User, "id" | "role" | "shelterId">,
+    public user: Pick<User, "id" | "role" | "shelterId" | "isOwner">,
   ) {}
   require(...roles: Role[]) {
     allowed(roles.includes(this.user.role));
@@ -101,7 +103,7 @@ export class Operation {
     return place;
   }
   event(
-    resource: Resource,
+    resource: Resource | "offers" | "campaigns" | "receipts",
     r: Row & { shelterId?: string; volunteerId?: string },
     action: string,
     ...audiences: (string | undefined)[]
@@ -133,13 +135,24 @@ export class Operation {
     quantity: number,
     entity: string,
     reason: string,
+    trace?: Trace,
   ) {
     await this.revise();
+    const parts = await this.batches.move(
+      this.tx,
+      s,
+      source,
+      destination,
+      quantity,
+      trace,
+    );
     transfer(s, source, destination, quantity);
+    this.batches.balance(s);
     this.tx.put("inventory", s);
     this.tx.put("movements", {
       ...row(),
       stockId: s.id,
+      parts,
       pointId: s.pointId,
       ...sku(s),
       quantity,

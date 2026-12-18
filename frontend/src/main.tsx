@@ -1,117 +1,37 @@
-import { useState } from "react";
+import { useEffect } from "react";
+import { BrowserRouter, useLocation, Navigate } from "react-router-dom";
+import { Public, publicRoute, Status, home } from "./Public";
+import { approved, type User } from "../../shared/model";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, useNavigate } from "react-router-dom";
+
 import {
   QueryClient,
   QueryClientProvider,
   useQuery,
-  useMutation,
+  useQueryClient,
 } from "@tanstack/react-query";
-import { useForm } from "react-hook-form";
-import { zodResolver } from "@hookform/resolvers/zod";
-import { ArrowRight, Eye, EyeOff, LockKeyhole, Mail } from "lucide-react";
 import "@fontsource-variable/inter";
 import "./style.css";
-import { login, type User } from "../../shared/model";
 import { api, HttpError, Failure, Provider, type Data } from "./api";
 import { Shell } from "./Shell";
 const cache = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true } },
 });
-import { Brand } from "./Brand";
-function Login() {
-  const navigate = useNavigate();
-  const [show, setShow] = useState(false);
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm({ resolver: zodResolver(login) });
-  const mutation = useMutation({
-    mutationFn: (input: unknown) => api<User>("auth/login", input),
-    onSuccess: (user) => {
-      navigate("/", { replace: true });
-      cache.removeQueries({ queryKey: ["records"] });
-      cache.setQueryData(["me"], user);
-    },
-  });
-  const health = useQuery({
-    queryKey: ["health"],
-    queryFn: () => api<{ ready: boolean; setup: boolean }>("health"),
-  });
-  return (
-    <div className="signin">
-      <main>
-        <Brand />
-        <section className="panel">
-          <h1>Welcome back</h1>
-          <p>Relief Coordination Platform</p>
-          <form
-            className="stack"
-            onSubmit={handleSubmit((v) => mutation.mutate(v))}
-          >
-            {mutation.error && <Failure error={mutation.error} />}
-            <label>
-              Email address
-              <span className="input">
-                <Mail />
-                <input
-                  {...register("email")}
-                  type="email"
-                  placeholder="you@organisation.org"
-                  autoComplete="username"
-                  required
-                />
-              </span>
-              {errors.email && <small>Enter a valid email address.</small>}
-            </label>
-            <label>
-              Password
-              <span className="input">
-                <LockKeyhole />
-                <input
-                  type={show ? "text" : "password"}
-                  {...register("password")}
-                  placeholder="Enter your password"
-                  autoComplete="current-password"
-                  required
-                />
-                <button
-                  type="button"
-                  className="icon"
-                  aria-label={show ? "Hide password" : "Show password"}
-                  onClick={() => setShow(!show)}
-                >
-                  {show ? <EyeOff /> : <Eye />}
-                </button>
-              </span>
-            </label>
-            <button className="primary" disabled={mutation.isPending}>
-              {mutation.isPending ? "Signing in…" : "Sign in"}
-              <ArrowRight />
-            </button>
-          </form>
-        </section>
-        {health.error ? (
-          <Failure error={health.error} retry={health.refetch} />
-        ) : health.data?.setup ? (
-          <p>
-            First time here? Run <code>npm run setup</code> in AidLoop.
-          </p>
-        ) : (
-          <p>Need access? Contact your coordinator.</p>
-        )}
-      </main>
-    </div>
-  );
-}
 function Workspace({ user }: { user: User }) {
   const q = useQuery({
     queryKey: ["records", user.id],
     queryFn: () => api<Data>("dashboard"),
     refetchInterval: 20000,
   });
-  if (q.error instanceof HttpError && q.error.status === 401) return <Login />;
+  const client = useQueryClient();
+  const expired = q.error instanceof HttpError && q.error.status === 401;
+  useEffect(() => {
+    if (expired) {
+      client.setQueryData(["me"], null);
+      client.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" });
+    }
+  }, [client, expired]);
+  if (expired) return <p>Session expired…</p>;
   if (!q.data)
     return (
       <div className="loading">
@@ -130,6 +50,7 @@ function Workspace({ user }: { user: User }) {
   );
 }
 function App() {
+  const { pathname, search } = useLocation();
   const q = useQuery({
     queryKey: ["me"],
     queryFn: async () => {
@@ -140,11 +61,34 @@ function App() {
         throw e;
       }
     },
-    staleTime: 60000,
+    refetchInterval: 20000,
   });
   if (q.isPending) return <div className="loading">Opening AidLoop…</div>;
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
-  return q.data ? <Workspace key={q.data.id} user={q.data} /> : <Login />;
+  const user = q.data;
+  if (publicRoute(pathname)) return <Public user={user} key={pathname} />;
+  if (!user) {
+    const login: Record<string, string> = {
+      donor: "/login/donor",
+      donate: "/login/donor",
+      volunteer: "/login/volunteer",
+      shelter: "/login/shelter",
+      coordinator: "/admin/login",
+    };
+    return (
+      <Navigate
+        replace
+        to={
+          (login[pathname.split("/")[1]] ?? "/login") +
+          "?next=" +
+          encodeURIComponent(pathname + search)
+        }
+      />
+    );
+  }
+  if (!approved(user)) return <Status user={user} />;
+  if (pathname === "/application") return <Navigate to={home(user)} replace />;
+  return <Workspace key={user.id} user={user} />;
 }
 createRoot(document.getElementById("root")!).render(
   <BrowserRouter>

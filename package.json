@@ -9,6 +9,7 @@
   "scripts": {
     "db:start": "docker compose up -d --build --wait",
     "db:init": "node --env-file-if-exists=.env --import tsx backend/src/database/init.ts",
+    "recover": "node --env-file-if-exists=.env --import tsx scripts/recover.ts",
     "setup": "node --env-file-if-exists=.env --import tsx scripts/setup.ts",
     "dev": "concurrently -k -n api,web \"npm run api\" \"npm run web\"",
     "api": "node --env-file-if-exists=.env --import tsx backend/src/server.ts",
@@ -21,6 +22,7 @@
     "lint": "eslint .",
     "format": "prettier --write backend/src backend/tests shared frontend/src e2e scripts",
     "test:sam": "node --env-file-if-exists=.env --import tsx scripts/sam-test.ts",
+    "test:public": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts public",
     "test:scale": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts scale",
     "test:ui": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts ui && node --env-file-if-exists=.env --import tsx scripts/e2e.ts review",
     "test:restart": "node --import tsx scripts/restart.ts"

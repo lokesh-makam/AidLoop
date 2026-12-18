@@ -20,12 +20,31 @@ test("interactive setup creates exactly one user with a hidden password", async 
     ["--import", "tsx", "scripts/setup.ts"],
     { env: { ...process.env, OTP_KEY: secret() } },
   );
-  const responses = ["Test coordinator", "bootstrap@example.org", key, key];
+  const responses = [
+    "Test coordinator",
+    "bootstrap@example.org",
+    key,
+    key,
+    "Test Relief",
+    "Community supplies",
+    "public@example.org",
+    "+12025550123",
+    "North",
+    "East, West",
+    "",
+  ];
   const prompts = [
     "Full name: ",
     "Email: ",
     "characters): ",
     "Confirm password: ",
+    "Organisation name: ",
+    "Description: ",
+    "Public email: ",
+    "Public phone: ",
+    "City: ",
+    "Service areas: ",
+    "blank for all): ",
   ];
   let out = "";
   child.stdout.on("data", (buf) => {

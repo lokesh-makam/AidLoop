@@ -200,7 +200,7 @@ export async function scale(browser: Browser, f: Scenario) {
   const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors: string[] = [];
   p.on("pageerror", (err) => errors.push(err.message));
-  await p.goto("http://127.0.0.1:" + process.env.WEB_PORT);
+  await p.goto("http://127.0.0.1:" + process.env.WEB_PORT + "/login");
   await p.locator("input[name=email]").fill("coord@example.org");
   await p.locator("input[name=password]").fill(f.password);
   const loginTime = performance.now();

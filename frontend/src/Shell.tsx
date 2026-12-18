@@ -1,3 +1,17 @@
+import { Banner } from "./Demo";
+import {
+  Donor,
+  Campaigns,
+  Donate,
+  Offers,
+  Receipts,
+  useOffers,
+  ReceiptActions,
+} from "./Donations";
+import { Applications, Settings, TeamLinks } from "./People";
+import { home, useProfile } from "./Public";
+import { TaskActions } from "./Actions";
+import { useSearchParams } from "react-router-dom";
 import { useState, useRef, useEffect } from "react";
 import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -26,6 +40,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  type Role,
   categories,
   unallocated,
   ref,
@@ -43,24 +58,49 @@ import { Records, Empty } from "./Records";
 import { date } from "./format";
 import { Create, Form, Field } from "./Forms";
 import { Brand } from "./Brand";
-const menu: Record<string, [string, LucideIcon, string]> = {
-  overview: ["Overview", House, "CVS"],
-  pickups: ["Donation pickups", PackageOpen, "CV"],
-  inspections: ["Inspections", ClipboardCheck, "C"],
-  "collection-points": ["Collection points", MapPin, "C"],
-  inventory: ["Inventory", Boxes, "C"],
-  movements: ["Stock movements", History, "C"],
-  shelters: ["Shelters", Building2, "C"],
-  requests: ["Supply requests", ClipboardList, "CS"],
-  recommendations: ["Recommendations", RouteIcon, "C"],
-  allocations: ["Allocations", PackageCheck, "CS"],
-  deliveries: ["Deliveries", Truck, "CVS"],
-  discrepancies: ["Discrepancies", TriangleAlert, "CS"],
-  users: ["Team accounts", Users, "C"],
-  reports: ["Reports", ChartColumn, "C"],
-  audit: ["Activity history", History, "CVS"],
-  notifications: ["Notifications", Bell, "CVS"],
-  profile: ["Account settings", UserRound, "CVS"],
+const menu: Record<string, [string, LucideIcon, Role[]]> = {
+  overview: [
+    "Overview",
+    House,
+    ["Donor", "Coordinator", "Volunteer", "Shelter"],
+  ],
+  needs: ["Current needs", ClipboardList, ["Donor"]],
+  donate: ["Donate supplies", PackageOpen, ["Donor"]],
+  campaigns: ["Donation needs", ClipboardList, ["Coordinator"]],
+  offers: ["Donation offers", PackageOpen, ["Coordinator", "Donor"]],
+  receipts: ["Self-drop receipts", PackageCheck, ["Coordinator"]],
+  quarantine: ["Quarantine", TriangleAlert, ["Coordinator"]],
+  "volunteer-applications": [
+    "Volunteer applications",
+    UserRound,
+    ["Coordinator"],
+  ],
+  "shelter-applications": ["Shelter applications", Building2, ["Coordinator"]],
+  organisation: ["Organisation settings", Building2, ["Coordinator"]],
+  pickups: ["Donation pickups", PackageOpen, ["Coordinator", "Volunteer"]],
+  inspections: ["Inspections", ClipboardCheck, ["Coordinator"]],
+  "collection-points": ["Collection points", MapPin, ["Coordinator"]],
+  inventory: ["Inventory", Boxes, ["Coordinator"]],
+  movements: ["Stock movements", History, ["Coordinator"]],
+  shelters: ["Shelters", Building2, ["Coordinator"]],
+  requests: ["Supply requests", ClipboardList, ["Coordinator", "Shelter"]],
+  recommendations: ["Recommendations", RouteIcon, ["Coordinator"]],
+  allocations: ["Allocations", PackageCheck, ["Coordinator", "Shelter"]],
+  deliveries: ["Deliveries", Truck, ["Coordinator", "Volunteer", "Shelter"]],
+  discrepancies: ["Discrepancies", TriangleAlert, ["Coordinator", "Shelter"]],
+  users: ["Team accounts", Users, ["Coordinator"]],
+  reports: ["Reports", ChartColumn, ["Coordinator"]],
+  audit: ["Activity history", History, ["Coordinator", "Volunteer", "Shelter"]],
+  notifications: [
+    "Notifications",
+    Bell,
+    ["Donor", "Coordinator", "Volunteer", "Shelter"],
+  ],
+  profile: [
+    "Account settings",
+    UserRound,
+    ["Donor", "Coordinator", "Volunteer", "Shelter"],
+  ],
 };
 function Dashboard() {
   const { data: d, user } = useApp();
@@ -78,6 +118,7 @@ function Dashboard() {
     enabled: coordinator,
     staleTime: 60000,
   });
+  const offers = useOffers();
   const needs = d.requests.filter(activeNeed);
   const stock = d.inventory;
   const tasks = [...d.pickups, ...d.deliveries];
@@ -101,7 +142,7 @@ function Dashboard() {
           needs.reduce((n, r) => n + unallocated(r), 0),
           "recommendations",
         ],
-        ["Donation offers", d.pickups.length, "pickups"],
+        ["Registered pickups", d.pickups.length, "pickups"],
         [
           "Open pickups",
           d.pickups.filter((p) => p.status === "OPEN").length,
@@ -124,7 +165,9 @@ function Dashboard() {
         ],
         [
           "Pending inspections",
-          d.pickups.filter((p) => p.status === "INSPECTION_PENDING").length,
+          [...d.pickups, ...d.receipts].filter(
+            (p) => p.status === "INSPECTION_PENDING",
+          ).length,
           "inspections",
         ],
         [
@@ -216,6 +259,27 @@ function Dashboard() {
   }
   return (
     <div className="stack">
+      {coordinator ? (
+        <Attention
+          plans={plans.data ?? []}
+          pending={
+            offers.data?.filter((o) => o.status === "PENDING").length ?? 0
+          }
+        />
+      ) : volunteer ? (
+        <Assignments />
+      ) : (
+        d.deliveries
+          .filter((d) => d.status === "AWAITING_CONFIRMATION")
+          .map((d) => (
+            <section className="panel block between" key={d.id}>
+              <b>
+                {label(d)} · {ref(d.id)} · {d.quantity} expected
+              </b>
+              <TaskActions task={d} />
+            </section>
+          ))
+      )}
       {!volunteer && d.requests.some((r) => pendingDemand(r) > 0) && (
         <Link to="/requests">
           {d.requests.reduce((n, r) => n + pendingDemand(r), 0)} units awaiting
@@ -224,7 +288,7 @@ function Dashboard() {
       )}
       {recent.error && <Failure error={recent.error} retry={recent.refetch} />}
       {plans.error && <Failure error={plans.error} retry={plans.refetch} />}
-      <div className="metrics">
+      <div className={coordinator ? "metrics summary" : "metrics"}>
         {metrics.map(([title, n, page]) => {
           const Icon = menu[page][1];
           return (
@@ -302,7 +366,7 @@ function Dashboard() {
   );
 }
 function Recommendations() {
-  const { data, send, busy } = useApp();
+  const { data, send, busy, open } = useApp();
   const q = useQuery({
     queryKey: ["recommendations"],
     queryFn: () => api<Proposal[]>("allocations/recommend"),
@@ -315,15 +379,59 @@ function Recommendations() {
         Ranked by priority, deadline and submission time. Stock is reserved only
         on approval.
       </p>
+      {data.allocations
+        .filter((a) => a.status === "RESERVED" && !a.deliveryId)
+        .map((a) => (
+          <section key={a.id} className="panel block between">
+            <b>
+              {a.quantity} × {label(a)} reserved ·{" "}
+              {data["collection-points"].find((w) => w.id === a.pointId)?.name}{" "}
+              → {data.shelters.find((w) => w.id === a.shelterId)?.name}
+            </b>
+            <button
+              onClick={() =>
+                open(
+                  "Create delivery",
+                  <Form
+                    path="deliveries"
+                    submit="Create delivery"
+                    build={(v) => ({ ...v, allocationId: a.id })}
+                  >
+                    <Field
+                      name="notes"
+                      title="Instructions"
+                      type="textarea"
+                      optional
+                    />
+                  </Form>,
+                )
+              }
+            >
+              Create delivery
+            </button>
+          </section>
+        ))}
       {!q.data.length && <Empty>No approved requests need allocation.</Empty>}
       {q.data.map(
-        ({ need: r, token, sources, shortage, deferred, slots, declined }) => (
+        ({
+          need: r,
+          eligible,
+          token,
+          sources,
+          shortage,
+          deferred,
+          slots,
+          declined,
+        }) => (
           <section className="panel block stack" key={r.id}>
             <h2>
               {data.shelters.find((s) => s.id === r.shelterId)?.name} ·{" "}
               {unallocated(r)} × {label(r)}
             </h2>
             <p>
+              {r.quantity} requested · {r.delivered} delivered · {r.committed}{" "}
+              committed · {unallocated(r)} unallocated
+              <br />
               {r.priority} · Due {date(r.due)} ·{" "}
               {declined
                 ? "Rejected · excluded until reconsidered"
@@ -341,6 +449,33 @@ function Recommendations() {
                   "Reserve again once current reservations leave storage or are released."}
               </p>
             )}
+            {shortage > 0 && (
+              <Link to={"/campaigns?request=" + r.id + "&shortage=" + shortage}>
+                Draft donation need for {shortage} units
+              </Link>
+            )}
+            <h2>Review reservation</h2>
+            <p>Eligible stock after higher-ranked requests</p>
+            {eligible?.map((e) => (
+              <p key={e.pointId}>
+                {
+                  data["collection-points"].find((w) => w.id === e.pointId)
+                    ?.name
+                }{" "}
+                ·{" "}
+                {
+                  data.inventory.find(
+                    (s) => s.pointId === e.pointId && label(s) === label(r),
+                  )?.available
+                }{" "}
+                on hand · {e.available} eligible ·{" "}
+                {e.available -
+                  (sources.find((s) => s.pointId === e.pointId)?.quantity ??
+                    0)}{" "}
+                left in plan{" "}
+                {e.km != null && " · " + e.km.toFixed(1) + " km straight-line"}
+              </p>
+            ))}
             {sources.map((s) => (
               <div key={s.stockId}>
                 <b>
@@ -376,7 +511,22 @@ function Recommendations() {
                       send(
                         "allocations/" + r.id + "/approve",
                         { token },
-                        "Reserve the proposed quantities?",
+                        "Approve reservation for " +
+                          label(r) +
+                          "?\n" +
+                          sources
+                            .map(
+                              (s) =>
+                                s.quantity +
+                                " from " +
+                                data["collection-points"].find(
+                                  (w) => w.id === s.pointId,
+                                )?.name,
+                            )
+                            .join("\n") +
+                          "\n" +
+                          (shortage + deferred) +
+                          " still unallocated.",
                       )
                     }
                   >
@@ -439,11 +589,14 @@ function Reports() {
   );
 }
 function Page() {
-  const { page = "overview", id } = useParams();
+  const { page: raw = "overview", id } = useParams();
   const { user, data } = useApp();
+  const page = raw === user.role.toLowerCase() ? "overview" : raw;
+  if (["coordinator", "volunteer", "donor", "shelter"].includes(page))
+    return <h1>Access denied</h1>;
   if (!Object.hasOwn(menu, page)) return <h1>Page not found</h1>;
   const [title, , roles] = menu[page];
-  if (!roles.includes(user.role[0]))
+  if (!roles.includes(user.role) || (user.demo && page === "organisation"))
     return (
       <>
         <h1>Access denied</h1>
@@ -453,7 +606,10 @@ function Page() {
   return (
     <>
       <div className="heading">
-        <h1>{title}</h1>
+        <h1>
+          {page === "offers" && user.role === "Donor" ? "My donations" : title}
+        </h1>
+        {page === "users" && !id && <TeamLinks />}
         {!id && (
           <Create
             page={
@@ -467,7 +623,26 @@ function Page() {
         )}
       </div>
       {page === "overview" ? (
-        <Dashboard />
+        user.role === "Donor" ? (
+          <Donor />
+        ) : (
+          <Dashboard />
+        )
+      ) : page === "donate" ? (
+        <Donate />
+      ) : page === "campaigns" ? (
+        <Campaigns />
+      ) : page === "offers" ? (
+        <Offers id={id} />
+      ) : page === "receipts" ? (
+        <Receipts id={id} />
+      ) : page === "organisation" ? (
+        <Settings />
+      ) : page === "volunteer-applications" ||
+        page === "shelter-applications" ? (
+        <Applications
+          kind={page === "shelter-applications" ? "Shelter" : "Volunteer"}
+        />
       ) : page === "recommendations" ? (
         <Recommendations />
       ) : page === "profile" ? (
@@ -477,28 +652,50 @@ function Page() {
             {user.email} · {user.role}{" "}
             {data.shelters.find((s) => s.id === user.shelterId)?.name}
           </p>
-          <Form
-            path="auth/change-password"
-            submit="Change password"
-            question="Change password and sign out all sessions?"
-          >
-            <Field name="current" title="Current password" type="password" />
-            <Field
-              name="password"
-              title="New password · 12 characters minimum"
-              type="password"
-            />
-          </Form>
+          {user.demo ? (
+            <p>Account changes are disabled in the demo.</p>
+          ) : (
+            <Form
+              path="auth/change-password"
+              submit="Change password"
+              question="Change password and sign out all sessions?"
+            >
+              <Field name="current" title="Current password" type="password" />
+              <Field
+                name="password"
+                title="New password · 12 characters minimum"
+                type="password"
+              />
+            </Form>
+          )}
         </section>
       ) : page === "reports" ? (
         <Reports />
       ) : (
-        <Records
-          key={page + (id ?? "")}
-          page={page === "inspections" ? "pickups" : (page as Resource)}
-          id={id}
-          inspection={page === "inspections"}
-        />
+        <>
+          {page === "inspections" &&
+            data.receipts
+              .filter((p) => p.status === "INSPECTION_PENDING")
+              .map((p) => (
+                <div className="panel block between" key={p.id}>
+                  Self-drop · {p.donor}
+                  <ReceiptActions p={p} />
+                </div>
+              ))}
+          <Records
+            key={page + (id ?? "")}
+            quarantine={page === "quarantine"}
+            page={
+              page === "quarantine"
+                ? "inventory"
+                : page === "inspections"
+                  ? "pickups"
+                  : (page as Resource)
+            }
+            id={id}
+            inspection={page === "inspections"}
+          />
+        </>
       )}
     </>
   );
@@ -512,7 +709,9 @@ export function Shell() {
     if (!drawer) return;
     const menu = panel.current!,
       opener = trigger.current;
-    const items = menu.querySelectorAll<HTMLElement>("a,button");
+    const items = menu.querySelectorAll<HTMLElement>(
+      "nav a,nav button,.profile",
+    );
     items[0]?.focus();
     function trap(e: KeyboardEvent) {
       if (e.key !== "Tab") return;
@@ -549,24 +748,77 @@ export function Shell() {
         />
       )}
       <aside ref={panel} className={drawer ? "shown" : ""}>
-        <Brand />
+        <Link
+          className="brand-home"
+          tabIndex={-1}
+          to="/"
+          onClick={() => setDrawer(false)}
+        >
+          <Brand />
+        </Link>
         <nav>
-          {Object.entries(menu)
-            .filter(
-              ([key, [, , roles]]) =>
-                roles.includes(user.role[0]) && key !== "profile",
-            )
-            .map(([key, [title, Icon]]) => (
-              <NavLink
-                key={key}
-                to={key === "overview" ? "/" : "/" + key}
-                onClick={() => setDrawer(false)}
-              >
-                <Icon />
-                {title}
-                {key === "notifications" && count > 0 && <b>{count}</b>}
-              </NavLink>
-            ))}
+          {Object.entries({
+            Workspace: ["overview", "notifications"],
+            Donations: [
+              "needs",
+              "donate",
+              "campaigns",
+              "offers",
+              "pickups",
+              "receipts",
+              "inspections",
+            ],
+            Inventory: [
+              "collection-points",
+              "inventory",
+              "quarantine",
+              "movements",
+            ],
+            Distribution: [
+              "requests",
+              "recommendations",
+              "allocations",
+              "deliveries",
+              "discrepancies",
+            ],
+            People: [
+              "volunteer-applications",
+              "shelters",
+              "shelter-applications",
+              "users",
+            ],
+            Administration: ["reports", "audit", "organisation"],
+          }).map(([group, keys]) => {
+            const visible = keys.filter(
+              (k) =>
+                !(user.demo && k === "organisation") &&
+                menu[k][2].includes(user.role),
+            );
+            if (!visible.length) return null;
+            return (
+              <div key={group}>
+                {user.role === "Coordinator" && group !== "Workspace" && (
+                  <p className="nav-label">{group}</p>
+                )}
+                {visible.map((key) => {
+                  const [title, Icon] = menu[key];
+                  return (
+                    <NavLink
+                      key={key}
+                      to={key === "overview" ? home(user) : "/" + key}
+                      onClick={() => setDrawer(false)}
+                    >
+                      <Icon />
+                      {key === "offers" && user.role === "Donor"
+                        ? "My donations"
+                        : title}
+                      {key === "notifications" && count > 0 && <b>{count}</b>}
+                    </NavLink>
+                  );
+                })}
+              </div>
+            );
+          })}
         </nav>
         <Link
           to="/profile"
@@ -581,6 +833,7 @@ export function Shell() {
         </Link>
       </aside>
       <div className="workspace">
+        {user.demo && <Banner />}
         <header className="topbar">
           <button
             className="mobile icon"
@@ -596,10 +849,12 @@ export function Shell() {
             <Bell />
             {count || ""}
           </Link>
-          <button disabled={busy} onClick={() => send("auth/logout")}>
-            <LogOut />
-            Sign out
-          </button>
+          {!user.demo && (
+            <button disabled={busy} onClick={() => send("auth/logout")}>
+              <LogOut />
+              Sign out
+            </button>
+          )}
         </header>
         <main>
           <Routes>
@@ -609,5 +864,190 @@ export function Shell() {
         </main>
       </div>
     </div>
+  );
+}
+function Attention({ plans, pending }: { plans: Proposal[]; pending: number }) {
+  const { data: d } = useApp();
+  const org = useProfile();
+  const items: [string, number, string][] = [
+    ["Donation offers", pending, "offers?filter=PENDING"],
+    [
+      "Volunteer applications",
+      d.users.filter((u) => u.role === "Volunteer" && u.approval === "PENDING")
+        .length,
+      "volunteer-applications",
+    ],
+    [
+      "Shelter applications",
+      d.users.filter((u) => u.role === "Shelter" && u.approval === "PENDING")
+        .length,
+      "shelter-applications",
+    ],
+    [
+      "Inspections",
+      [...d.pickups, ...d.receipts].filter(
+        (p) => p.status === "INSPECTION_PENDING",
+      ).length,
+      "inspections",
+    ],
+    [
+      "Critical shortages",
+      plans.filter((p) => p.shortage && p.need.priority === "Critical").length,
+      "recommendations",
+    ],
+    [
+      "Open discrepancies",
+      d.discrepancies.filter((r) => r.status === "PENDING").length,
+      "discrepancies?filter=PENDING",
+    ],
+    ...d.deliveries
+      .filter((r) => !finished(r) && Date.parse(r.due) < Date.now())
+      .map((d): [string, number, string] => [
+        "Overdue delivery " + ref(d.id),
+        1,
+        "deliveries/" + d.id,
+      ]),
+  ];
+  return (
+    <section className="panel block">
+      <h2>Needs attention</h2>
+      {org.data && !org.data.profile && (
+        <Link to="/organisation">
+          Complete organisation settings to accept public donations →
+        </Link>
+      )}
+      {!d["collection-points"].some((p) => p.active) && (
+        <Link to="/collection-points">
+          Add an active receiving point before volunteers collect supplies →
+        </Link>
+      )}
+      {items
+        .filter(([, n]) => n)
+        .map(([title, n, path]) => (
+          <Link key={path} to={"/" + path}>
+            {title} · {n}
+            <ArrowRight />
+          </Link>
+        ))}
+      {org.data?.profile &&
+        items.every(([, n]) => !n) &&
+        !!d["collection-points"].some((p) => p.active) && (
+          <p>No urgent actions.</p>
+        )}
+    </section>
+  );
+}
+function Assignments() {
+  const { data, user } = useApp(),
+    [params, set] = useSearchParams();
+  const filter = (k: string) => params.get(k) ?? "";
+  const change = (k: string, v: string) => {
+    params.set(k, v);
+    set(params, { replace: true });
+  };
+  const rows = [...data.pickups, ...data.deliveries]
+    .map((t) => {
+      const pickup = "items" in t,
+        area = pickup
+          ? [t.area, t.city].join(" ")
+          : [
+              data["collection-points"].find((p) => p.id === t.pointId)?.city,
+              data.shelters.find((p) => p.id === t.shelterId)?.city,
+            ].join(" → ");
+      return {
+        t,
+        area,
+        kind: pickup ? "Pickup" : "Delivery",
+        deadline: pickup ? t.pickupAt : t.due,
+        group: finished(t)
+          ? "Completed"
+          : t.volunteerId === user.id
+            ? "Mine"
+            : "Available",
+      };
+    })
+    .filter(
+      (r) =>
+        (!filter("kind") || filter("kind") === r.kind) &&
+        (!filter("before") || r.deadline.slice(0, 10) <= filter("before")) &&
+        r.area.toLowerCase().includes(filter("area").toLowerCase()),
+    )
+    .sort((a, b) => a.deadline.localeCompare(b.deadline));
+  return (
+    <section className="stack">
+      <h2>Assignments</h2>
+      <div className="toolbar">
+        <input
+          aria-label="Area"
+          placeholder="Filter by area"
+          value={filter("area")}
+          onChange={(e) => change("area", e.target.value)}
+        />
+        <select
+          aria-label="Assignment type"
+          value={filter("kind")}
+          onChange={(e) => change("kind", e.target.value)}
+        >
+          <option value="">All tasks</option>
+          <option>Pickup</option>
+          <option>Delivery</option>
+        </select>
+        <select
+          aria-label="Assignment status"
+          value={filter("group")}
+          onChange={(e) => change("group", e.target.value)}
+        >
+          <option value="">Active and available</option>
+          <option>Mine</option>
+          <option>Available</option>
+          <option>Completed</option>
+        </select>
+        <label>
+          Due by
+          <input
+            type="date"
+            value={filter("before")}
+            onChange={(e) => change("before", e.target.value)}
+          />
+        </label>
+      </div>
+      {(filter("group") ? [filter("group")] : ["Mine", "Available"]).map(
+        (g) => (
+          <div className="panel block stack" key={g}>
+            <h2>{g === "Mine" ? "My active work" : g}</h2>
+            {!rows.some((r) => r.group === g) && (
+              <p>No matching assignments.</p>
+            )}
+            {rows
+              .filter((r) => r.group === g)
+              .slice(0, 6)
+              .map(({ t, area, kind, deadline }) => (
+                <article className="stack" key={t.id}>
+                  <Link
+                    to={("items" in t ? "/pickups/" : "/deliveries/") + t.id}
+                  >
+                    {kind} · {ref(t.id)} · {area} · {date(deadline)}
+                  </Link>
+                  <p>
+                    {t.status.replaceAll("_", " ").toLowerCase()}{" "}
+                    {t.status === "CLAIMED" &&
+                      t.expires &&
+                      " · " +
+                        Math.max(
+                          0,
+                          Math.ceil((t.expires - Date.now()) / 60000),
+                        ) +
+                        " min left"}{" "}
+                    {t.notes}
+                  </p>
+                  <div className="actions">
+                    <TaskActions task={t} />
+                  </div>
+                </article>
+              ))}
+          </div>
+        ),
+      )}
+    </section>
   );
 }

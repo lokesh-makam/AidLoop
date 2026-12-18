@@ -87,13 +87,22 @@ export function plan(
       0,
       remaining - candidates.reduce((sum, c) => sum + c.s.available, 0),
     );
+    const eligible = candidates.map(({ s, km }) => ({
+      pointId: s.pointId,
+      available: s.available,
+      km,
+    }));
     const sources: Proposal["sources"] = [];
     for (const { s, km } of candidates) {
       if (!remaining || sources.length === slots || declined) break;
       const quantity = Math.min(remaining, s.available);
       const reason =
         (proximity
-          ? km!.toFixed(1) + " km straight-line"
+          ? (sources.length
+              ? "Next closest eligible warehouse · "
+              : "Closest eligible warehouse · ") +
+            km!.toFixed(1) +
+            " km straight-line"
           : "Missing coordinates · highest available stock") +
         " · " +
         s.available +
@@ -115,7 +124,16 @@ export function plan(
         declined,
       ]),
     );
-    return { need, sources, shortage, deferred, slots, token, declined };
+    return {
+      need,
+      eligible,
+      sources,
+      shortage,
+      deferred,
+      slots,
+      token,
+      declined,
+    };
   });
 }
 export async function recommendations(rev: number, pending?: Need) {

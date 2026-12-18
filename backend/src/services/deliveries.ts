@@ -1,6 +1,7 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import {
+  approved,
   id,
   notes,
   text,
@@ -134,6 +135,7 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
       received,
       d.id,
       "Recipient confirmed",
+      { allocation: a },
     );
   else await op.revise();
   d.received = c.received;
@@ -195,10 +197,21 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
 export async function resolve(op: Operation, key: string, body: unknown) {
   op.require(coord);
   const amount = z.number().int().nonnegative().max(1000000);
-  const { resolution, reason, quantities } = z
+  const { resolution, reason, quantities, identified } = z
     .strictObject({
       version: z.number().int().optional(),
       reason: text,
+      identified: z
+        .array(
+          z.strictObject({
+            id,
+            returned: amount,
+            lost: amount,
+            damaged: amount,
+          }),
+        )
+        .max(500)
+        .optional(),
       resolution: z
         .enum(["returned", "lost", "damaged", "redeliver"])
         .optional(),
@@ -246,6 +259,7 @@ export async function resolve(op: Operation, key: string, body: unknown) {
         amounts[kind],
         d.id,
         reason,
+        { allocation: a, identified },
       );
   }
   if (settled) {
@@ -317,6 +331,7 @@ export async function deliveries(
       ...row(),
       ...input,
       ...sku(a),
+      parts: a.parts,
       quantity: a.quantity,
       received: 0,
       pointId: a.pointId,
@@ -347,6 +362,7 @@ export async function deliveries(
     const volunteer = await must("users", volunteerId);
     check(
       volunteer.active &&
+        approved(volunteer) &&
         volunteer.role === "Volunteer" &&
         d.volunteerId !== volunteerId,
       "Choose a different active volunteer.",
@@ -407,7 +423,7 @@ export async function deliveries(
 
       check(
         (await list("users")).some(
-          (u) => u.active && u.shelterId === d.shelterId,
+          (u) => u.active && approved(u) && u.shelterId === d.shelterId,
         ),
         "Activate a shelter representative before collection.",
       );
@@ -418,6 +434,7 @@ export async function deliveries(
         a.quantity,
         d.id,
         "Collected for delivery",
+        { allocation: a },
       );
       op.tx.put("allocations", { ...a, status: "IN_TRANSIT" });
       d.status = "COLLECTED";
@@ -426,6 +443,15 @@ export async function deliveries(
     } else if (action === "dispatch") {
       requireState(d, "COLLECTED");
       d.status = "OUT_FOR_DELIVERY";
+      d.dispatchedAt = new Date().toISOString();
+      const a = await must("allocations", d.allocationId);
+      if (a.parts)
+        await op.batches.dispatch(
+          op.tx,
+          await op.stock(a.stockId),
+          a.parts,
+          d.dispatchedAt,
+        );
       op.event("deliveries", d, "Out for delivery", coord, d.shelterId);
     } else if (action === "request-confirmation") {
       requireState(d, "OUT_FOR_DELIVERY");

@@ -45,7 +45,11 @@ export const place = z.object({
   latitude: z.number().min(-90).max(90).optional(),
   longitude: z.number().min(-180).max(180).optional(),
 });
-export const point = place.extend({ postalCode: text, hours: text });
+export const point = place.extend({
+  publicDrop: z.boolean().optional(),
+  postalCode: text,
+  hours: text,
+});
 export const item = z
   .object({
     category: z.enum(categories),
@@ -92,7 +96,63 @@ export const bins = [
   "damaged",
 ] as const;
 export type Bin = (typeof bins)[number];
-export type Role = "Coordinator" | "Volunteer" | "Shelter";
+export const roles = ["Coordinator", "Volunteer", "Shelter", "Donor"] as const;
+export type Role = (typeof roles)[number];
+export const phone = text.refine(
+  (v) => /^\+?[\d() .-]+$/.test(v) && /^\d{7,15}$/.test(v.replace(/\D/g, "")),
+  "Enter a phone number with 7–15 digits.",
+);
+export const organisation = z.object({
+  name: text,
+  description: notes.unwrap().min(1),
+  email: login.shape.email,
+  phone,
+  city: text,
+  areas: text,
+  categories: z.array(z.enum(categories)).min(1).max(categories.length),
+  pickup: z.boolean(),
+  general: z.boolean(),
+});
+export type Organisation = z.infer<typeof organisation> & Row;
+export const joinRoles = ["donor", "volunteer", "shelter"] as const;
+const basics = { name: text, phone, city: text };
+export const profiles = {
+  donor: z.strictObject({ ...basics, locality: notes }),
+  volunteer: z.strictObject({
+    ...basics,
+    localities: text,
+    availability: notes,
+    transport: notes,
+  }),
+  shelter: z
+    .strictObject({
+      ...basics,
+      shelterName: text,
+      shelterType: text,
+      address: text,
+      latitude: place.shape.latitude,
+      longitude: place.shape.longitude,
+      information: notes,
+    })
+    .refine(
+      (v) => (v.latitude === undefined) === (v.longitude === undefined),
+      "Enter both coordinates.",
+    ),
+};
+export const newPassword = z
+  .strictObject({ password, confirm: password })
+  .refine((v) => v.confirm === v.password, "Passwords do not match.");
+export const registration = (kind: (typeof joinRoles)[number]) =>
+  z
+    .strictObject({
+      email: login.shape.email,
+      password,
+      confirm: password,
+      profile: profiles[kind],
+    })
+    .refine((v) => v.confirm === v.password, "Passwords do not match.");
+export const approved = (u: Pick<User, "approval">) =>
+  u.approval === undefined || u.approval === "APPROVED";
 export type Row = {
   id: string;
   version: number;
@@ -101,13 +161,22 @@ export type Row = {
 };
 export type User = Row & {
   role: Role;
+  isOwner?: boolean;
+  demo?: boolean;
+  approval?: "PENDING" | "CHANGES_REQUESTED" | "REJECTED" | "APPROVED";
+  profile?: z.infer<(typeof profiles)[keyof typeof profiles]>;
+  decision?: { reason?: string; by: string; at: string };
   name: string;
   email: string;
   shelterId?: string;
   active: boolean;
 };
 export type Place = Row &
-  z.infer<typeof place> & { hours?: string; postalCode?: string };
+  z.infer<typeof place> & {
+    publicDrop?: boolean;
+    hours?: string;
+    postalCode?: string;
+  };
 export type Item = z.infer<typeof item>;
 export type Line = z.infer<typeof line>;
 export type Task = Row & {
@@ -128,6 +197,9 @@ export type Pickup = Task &
       "donor" | "area" | "city" | "address" | "contact"
     >
   > & {
+    offerId?: string;
+    pointId?: string;
+    receipt?: boolean;
     pickupAt: string;
     items: Item[];
     lines?: Line[];
@@ -140,8 +212,91 @@ export type Pickup = Task &
       | "COMPLETED"
       | "CANCELLED";
   };
+export const campaign = item.safeExtend({
+  title: text,
+  area: text,
+  description: notes.unwrap().min(1),
+  priority: z.enum(priorities),
+  due: request.shape.due,
+});
+export type Campaign = Row &
+  z.infer<typeof campaign> & {
+    creator?: string;
+    status: "ACTIVE" | "PAUSED" | "CLOSED";
+    offered: number;
+    collected: number;
+    accepted: number;
+  };
+export const remaining = (c: Campaign) => Math.max(0, c.quantity - c.accepted);
+export const published = (c: Campaign) =>
+  c.status === "ACTIVE" && Date.parse(c.due) > Date.now();
+export const offerLine = item.safeExtend({
+  condition: z.enum(conditions),
+  notes,
+});
+const offerInfo = {
+  items: z.array(offerLine).min(1).max(12),
+  campaignId: id.optional(),
+  scheduled: donation.shape.pickupAt,
+};
+export const offerInput = z.discriminatedUnion("method", [
+  z.strictObject({
+    ...offerInfo,
+    method: z.literal("Pickup"),
+    contact: phone,
+    city: text,
+    area: text,
+    address: text,
+    notes,
+  }),
+  z.strictObject({ ...offerInfo, method: z.literal("Self-drop"), pointId: id }),
+]);
+export type Offer = Row &
+  z.infer<typeof offerInput> & {
+    donorId: string;
+    donor: string;
+    campaignTitle?: string;
+    reason?: string;
+    reply?: string;
+    taskId?: string;
+    destination?: string;
+    status:
+      | "PENDING"
+      | "CLARIFY"
+      | "REJECTED"
+      | "CANCELLED"
+      | "SCHEDULED"
+      | "ASSIGNED"
+      | "COLLECTED"
+      | "INSPECTION_PENDING"
+      | "INSPECTED";
+    history: { at: string; label: string }[];
+    collected?: Item[];
+    inspection?: Inspection[];
+    accepted?: number;
+  };
+export type Part = { id: string; quantity: number; writtenOff?: number };
+export type Lot = Record<Bin, number> & {
+  id: string;
+  source?: string;
+  offerId?: string;
+  cleaning?: number;
+  createdAt: string;
+  pending: number;
+  removed: number;
+  reservedAt?: string;
+  collectedAt?: string;
+  dispatchedAt?: string;
+  confirmedAt?: string;
+};
+export type Ledger = Row & { lots: Lot[]; unresolved: Record<string, number> };
+export const batchRef = (id: string) =>
+  id === "legacy" ? "Unattributed" : "B-" + id.slice(0, 12).toUpperCase();
 export type Stock = Row &
-  Omit<Item, "quantity"> & { pointId: string } & Record<Bin, number>;
+  Omit<Item, "quantity"> & { pointId: string; ledger?: Ledger } & Record<
+    Bin,
+    number
+  >;
 export type Need = Row &
   z.infer<typeof request> & {
     batchId?: string;
@@ -171,6 +326,7 @@ export type Allocation = Row &
     shelterId: string;
     pointId: string;
     stockId: string;
+    parts?: Part[];
     deliveryId?: string;
     status: "RESERVED" | "IN_TRANSIT" | "CLOSED" | "RELEASED";
     delivered: number;
@@ -178,6 +334,8 @@ export type Allocation = Row &
   };
 export type Delivery = Task &
   Item & {
+    parts?: Part[];
+    dispatchedAt?: string;
     allocationId: string;
     requestId: string;
     shelterId: string;
@@ -215,6 +373,7 @@ export type Discrepancy = Row &
   };
 export type Movement = Row &
   Item & {
+    parts?: Part[];
     source: string;
     destination: string;
     stockId: string;
@@ -240,6 +399,7 @@ export type Notice = Row & {
 };
 export type Proposal = {
   need: Need;
+  eligible?: { pointId: string; available: number; km?: number }[];
   sources: {
     stockId: string;
     pointId: string;
@@ -323,7 +483,8 @@ export function responsibilities(
       !finished(p) &&
       (volunteer
         ? p.volunteerId === volunteer
-        : point && p.lines?.some((l) => l.pointId === point)),
+        : point &&
+          (p.pointId === point || p.lines?.some((l) => l.pointId === point))),
   );
   const active = data.allocations.filter((a) =>
     volunteer

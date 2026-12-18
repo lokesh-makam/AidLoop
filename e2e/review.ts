@@ -47,7 +47,7 @@ export async function review(browser: Browser, f: Scenario) {
     p.setDefaultTimeout(9000);
     p.on("pageerror", (e) => errors.push(e.message));
     p.on("dialog", (d) => d.accept());
-    await go(p, "");
+    await go(p, "login");
     await expect(p).toHaveTitle("AidLoop · Relief Coordination Platform");
     await p.locator("[name=email]").fill(email);
     await p.locator("[name=password]").fill(password);
@@ -224,7 +224,7 @@ export async function review(browser: Browser, f: Scenario) {
   await widths(c);
   await c.getByLabel("Physically returned").fill("3");
   await c.getByLabel("Lost").fill("2");
-  await fill(c, { reason: "Investigation complete" });
+  await fill(c, { return0: "3", loss1: "2", reason: "Investigation complete" });
   await click(c, "Save");
   await expect(c.locator(".status")).toHaveText("resolved");
   const final = await must("inventory", stock.id);

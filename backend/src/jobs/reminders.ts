@@ -5,6 +5,7 @@ import {
   type Need,
   type Pickup,
 } from "../../../shared/model";
+import { syncPickup } from "../services/offers";
 import { list, Tx, row, get } from "../repositories/store";
 import { Problem } from "../errors";
 import { Operation, coord } from "../services/operations";
@@ -32,6 +33,7 @@ export async function reminders(time = Date.now()) {
       r.status === "CLAIMED"
     ) {
       op.assignment(resource, r, "expire");
+      if ("pickupAt" in r && r.offerId) await syncPickup(op, r, "expire");
       tx.put(resource, r);
     } else
       op.event(

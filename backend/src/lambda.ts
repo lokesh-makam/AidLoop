@@ -7,6 +7,7 @@ app.use(errors);
 export const handler = serverless(app, {
   request: (req: Request, event: APIGatewayProxyEventV2WithJWTAuthorizer) => {
     const sub = event.requestContext.authorizer?.jwt?.claims.sub;
+    req.gatewayIp = event.requestContext.http?.sourceIp;
     if (typeof sub === "string") req.identity = sub;
   },
 });

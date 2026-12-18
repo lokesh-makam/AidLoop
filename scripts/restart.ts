@@ -3,7 +3,8 @@ import { once } from "node:events";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { chromium, expect } from "@playwright/test";
+import { randomUUID } from "node:crypto";
+import { chromium, expect, type Page } from "@playwright/test";
 import { secret } from "../backend/tests/fixture";
 import { workflow } from "../e2e/workflow";
 const project = "aidloopqa" + secret().slice(0, 10);
@@ -48,12 +49,31 @@ async function start() {
 }
 async function setup(password: string) {
   const child = spawn("npm", ["run", "setup"], { env, timeout: 30000 });
-  const replies = ["Coordinator", "coord@example.org", password, password];
+  const replies = [
+    "Coordinator",
+    "coord@example.org",
+    password,
+    password,
+    "Test Relief",
+    "Community supplies",
+    "public@example.org",
+    "+12025550123",
+    "North",
+    "East, West",
+    "",
+  ];
   const prompts = [
     "Full name: ",
     "Email: ",
     "characters): ",
     "Confirm password: ",
+    "Organisation name: ",
+    "Description: ",
+    "Public email: ",
+    "Public phone: ",
+    "City: ",
+    "Service areas: ",
+    "blank for all): ",
   ];
   let output = "";
   child.stdout.on("data", (data) => {
@@ -84,15 +104,72 @@ try {
   try {
     await workflow(browser, password, url);
     const p = await browser.newPage();
-    await p.goto(url);
+    await p.goto(url + "/login");
     await p.locator("input[name=email]").fill("coord@example.org");
     await p.locator("input[name=password]").fill(password);
     await p.getByRole("button", { name: "Sign in" }).click();
     await expect(p.locator(".metrics")).toBeVisible();
+    const donor = await browser.newPage();
+    const post = async (page: Page, path: string, data: object) => {
+      const r = await page.request.post(url + "/api/" + path, {
+        headers: { "X-Blanket-Run": "1", "Idempotency-Key": randomUUID() },
+        data,
+      });
+      assert.ok(r.ok(), path + " " + r.status());
+      return r.json();
+    };
+    const secretValue = secret();
+    await post(donor, "auth/register/donor", {
+      profile: { name: "Winter donor", phone: "+12025550122", city: "Town" },
+      email: "visitor@example.org",
+      password: secretValue,
+      confirm: secretValue,
+    });
+    const point = await post(p, "collection-points", {
+      name: "Public depot",
+      address: "Test Street",
+      city: "Town",
+      postalCode: "00100",
+      contactPerson: "Desk",
+      contact: "desk@example.org",
+      active: true,
+      publicDrop: true,
+      hours: "Daytime",
+    });
+    const due = new Date(Date.now() + 4 * 86400000).toISOString();
+    const item = { category: "Blankets", quantity: 5 };
+    const need = await post(p, "campaigns", {
+      ...item,
+      title: "Blankets",
+      area: "Town",
+      description: "Town shelters",
+      priority: "Normal",
+      due,
+    });
+    const offer = await post(donor, "offers", {
+      items: [{ ...item, condition: "Good" }],
+      method: "Self-drop",
+      pointId: point.id,
+      campaignId: need.id,
+      scheduled: due,
+    });
+    await post(p, "offers/" + offer.id + "/accept", { version: 1 });
     const snapshot = async () => {
       const response = await p.request.get(url + "/api/dashboard");
       assert.equal(response.status(), 200);
       const data = await response.json();
+      for (const key of ["organisation", "campaigns", "offers", "batches"]) {
+        const path =
+          key === "batches" ? "batches/" + data.inventory[0].id : key;
+        const r = await (key === "offers" ? donor : p).request.get(
+          url + "/api/" + path,
+        );
+        assert.equal(r.status(), 200);
+        data[key] = await r.json();
+      }
+      assert.equal(data.offers[0].taskId, data.receipts[0].id);
+      assert.equal(data.campaigns[0].offered, 5);
+      assert.ok(data.batches.length);
       for (const key of ["audit", "movements"]) {
         const items = [];
         for (let page = 1; ; page++) {
@@ -150,10 +227,15 @@ try {
       "discrepancies",
       "notifications",
       "audit",
+      "organisation",
+      "campaigns",
+      "offers",
+      "receipts",
+      "batches",
     ])
       assert.deepEqual(after[key], before[key], key);
     console.log(
-      "J · API failure, database outage, restart and 12 persisted collections passed",
+      "J · API failure, database outage, restart and 17 persisted collections passed",
     );
   } finally {
     await browser.close();

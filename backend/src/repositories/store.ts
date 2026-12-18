@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   GetCommand,
   QueryCommand,
@@ -10,7 +11,15 @@ import { randomUUID, createHash } from "node:crypto";
 import { db } from "../database/db";
 import { table as TableName } from "../config";
 import { check, Problem } from "../errors";
-import type { Row, Records, User } from "../../../shared/model";
+import type {
+  Row,
+  Records,
+  User,
+  Organisation,
+  Campaign,
+  Offer,
+  Pickup,
+} from "../../../shared/model";
 export type Member = User & { hash?: string; epoch: number };
 export type Challenge = Row & {
   digest: string;
@@ -20,12 +29,49 @@ export type Challenge = Row & {
   attempts: number;
   received: number;
 };
+export type DemoSession = Row & {
+  workspace: string;
+  role: User["role"];
+  identities: Record<User["role"], string>;
+  expires: number;
+  seededAt: string;
+  quick: string;
+};
+export const demoScope = new AsyncLocalStorage<{
+  workspace: string;
+  expires: number;
+  session?: DemoSession;
+}>();
+function partition(kind: string) {
+  const scope = demoScope.getStore();
+  return scope ? "demo:" + scope.workspace + ":" + kind : kind;
+}
 type Tables = Omit<Records, "users"> & {
+  demoSessions: DemoSession;
+  demoCleanup: Row & { expires: number };
   users: Member;
+  organisation: Organisation;
+  campaigns: Campaign;
+  offers: Offer;
+  receipts: Pickup;
+
+  tokens: Row & {
+    purpose: "invite" | "reset";
+    expires: number;
+    email: string;
+    name: string;
+    userId?: string;
+    epoch?: number;
+  };
+
   sessions: Row & { userId: string; epoch: number; expires: number };
   emails: Row & { userId: string };
   otp: Challenge;
-  keys: Row & { fingerprint?: string; invalidConfirmation?: boolean };
+  keys: Row & {
+    resultId?: string;
+    fingerprint?: string;
+    invalidConfirmation?: boolean;
+  };
   reads: Row & { audience?: string };
   meta: Row & { number: number };
 };
@@ -43,7 +89,11 @@ export async function get<K extends Kind>(
 ): Promise<Tables[K] | undefined> {
   return (
     await db.send(
-      new GetCommand({ TableName, Key: { kind, id }, ConsistentRead: true }),
+      new GetCommand({
+        TableName,
+        Key: { kind: partition(kind), id },
+        ConsistentRead: true,
+      }),
     )
   ).Item?.value;
 }
@@ -57,7 +107,29 @@ export async function list<K extends Kind>(
   index?: "owner" | "groupKey",
   key?: string,
 ) {
-  const result: Tables[K][] = [];
+  return query<Tables[K]>(kind, index, key);
+}
+export function project<K extends Kind, F extends keyof Tables[K] & string>(
+  kind: K,
+  fields: F[],
+) {
+  return query<Pick<Tables[K], F>>(kind, undefined, undefined, fields);
+}
+async function query<T>(
+  kind: Kind,
+  index?: "owner" | "groupKey",
+  key?: string,
+  fields?: string[],
+) {
+  const result: T[] = [];
+  const names: Record<string, string> = { "#pk": index ?? "kind" };
+  if (fields) names["#data"] = "value";
+  const projection = fields
+    ?.map((field, i) => {
+      names["#f" + i] = field;
+      return "#data.#f" + i;
+    })
+    .join(", ");
   let cursor: Record<string, unknown> | undefined;
   do {
     const page = await db.send(
@@ -67,8 +139,11 @@ export async function list<K extends Kind>(
         ConsistentRead: !index,
         ExclusiveStartKey: cursor,
         KeyConditionExpression: "#pk = :pk",
-        ExpressionAttributeNames: { "#pk": index ?? "kind" },
-        ExpressionAttributeValues: { ":pk": index ? kind + "#" + key : kind },
+        ExpressionAttributeNames: names,
+        ProjectionExpression: projection,
+        ExpressionAttributeValues: {
+          ":pk": index ? partition(kind) + "#" + key : partition(kind),
+        },
       }),
     );
     for (const item of page.Items ?? []) result.push(item.value);
@@ -80,6 +155,8 @@ function indexes(kind: Kind, r: Row) {
   const fields = r as Row &
     Partial<
       Record<
+        | "donorId"
+        | "campaignId"
         | "shelterId"
         | "volunteerId"
         | "pointId"
@@ -100,7 +177,8 @@ function indexes(kind: Kind, r: Row) {
       ? fields.actor
       : kind === "inventory"
         ? fields.pointId
-        : (fields.audience ??
+        : (fields.donorId ??
+          fields.audience ??
           fields.volunteerId ??
           fields.requestId ??
           fields.stockId ??
@@ -110,10 +188,12 @@ function indexes(kind: Kind, r: Row) {
       ? fields.category
       : kind === "deliveries" || kind === "allocations"
         ? fields.shelterId
-        : (fields.entity ?? fields.status);
+        : (fields.entity ??
+          fields.status ??
+          ("approval" in r ? String(r.approval) : undefined));
   return {
-    owner: owner && kind + "#" + owner,
-    groupKey: group && kind + "#" + group,
+    owner: owner && partition(kind) + "#" + owner,
+    groupKey: group && partition(kind) + "#" + group,
     sortKey: [fields.priority, fields.due, r.createdAt, r.id]
       .filter(Boolean)
       .join("#"),
@@ -122,6 +202,9 @@ function indexes(kind: Kind, r: Row) {
 export class Tx {
   private ops = new Map<string, Write>();
   private operation?: Tables["keys"];
+  result(id: string) {
+    if (this.operation) this.operation.resultId = id;
+  }
   bindOperation(key: Tables["keys"]) {
     this.operation = key;
   }
@@ -140,7 +223,7 @@ export class Tx {
       this.ops.set(k, {
         ConditionCheck: {
           TableName,
-          Key: { kind, id: r.id },
+          Key: { kind: partition(kind), id: r.id },
           ...this.condition(r),
         },
       });
@@ -151,11 +234,13 @@ export class Tx {
       Put: {
         TableName,
         Item: {
-          kind,
+          kind: partition(kind),
           id: r.id,
           value,
           version: value.version,
-          ttl,
+          ttl: demoScope.getStore()
+            ? Math.ceil(demoScope.getStore()!.expires / 1000)
+            : ttl,
           ...indexes(kind, r),
         },
         ...this.condition(r),
@@ -164,7 +249,11 @@ export class Tx {
   }
   remove(kind: Kind, r: Row) {
     this.ops.set(kind + "/" + r.id, {
-      Delete: { TableName, Key: { kind, id: r.id }, ...this.condition(r) },
+      Delete: {
+        TableName,
+        Key: { kind: partition(kind), id: r.id },
+        ...this.condition(r),
+      },
     });
   }
   async commit(outcome?: "invalidConfirmation") {
@@ -177,6 +266,15 @@ export class Tx {
         },
         Math.floor(Date.now() / 1000) + 86400,
       );
+    const current = demoScope.getStore()?.session;
+    if (current)
+      this.ops.set("session guard", {
+        ConditionCheck: {
+          TableName,
+          Key: { kind: "demoSessions", id: current.id },
+          ...this.condition(current),
+        },
+      });
     check(
       this.ops.size <= 100,
       "Operation exceeds 100 database changes. Reduce the batch size.",
@@ -208,7 +306,7 @@ export async function rate(scope: string, limit: number, seconds: number) {
   const result = await db.send(
     new UpdateCommand({
       TableName,
-      Key: { kind: "rate", id: sha(scope) + bucket },
+      Key: { kind: partition("rate"), id: sha(scope) + bucket },
       UpdateExpression: "SET #ttl = :expires ADD hits :one",
       ExpressionAttributeNames: { "#ttl": "ttl" },
       ExpressionAttributeValues: {
@@ -223,4 +321,57 @@ export async function rate(scope: string, limit: number, seconds: number) {
     "Too many attempts. Please try again later.",
     429,
   );
+}
+
+// Local DynamoDB does not run a TTL sweeper. Delete only expired evaluator partitions.
+export async function purgeDemo(workspace: string) {
+  check(/^[a-f0-9-]{36}$/.test(workspace));
+  const kinds: (Kind | "rate")[] = [
+    "users",
+    "shelters",
+    "collection-points",
+    "pickups",
+    "receipts",
+    "inventory",
+    "deliveries",
+    "requests",
+    "allocations",
+    "discrepancies",
+    "movements",
+    "notifications",
+    "reads",
+    "audit",
+    "meta",
+    "organisation",
+    "campaigns",
+    "offers",
+    "otp",
+    "keys",
+    "rate",
+    "emails",
+  ];
+  for (const k of kinds) {
+    const kind = "demo:" + workspace + ":" + k;
+    for (;;) {
+      const { Items } = await db.send(
+        new QueryCommand({
+          TableName,
+          KeyConditionExpression: "#pk = :pk",
+          ExpressionAttributeNames: { "#pk": "kind" },
+          ExpressionAttributeValues: { ":pk": kind },
+          ProjectionExpression: "id",
+          ConsistentRead: true,
+          Limit: 100,
+        }),
+      );
+      if (!Items?.length) break;
+      await db.send(
+        new TransactWriteCommand({
+          TransactItems: Items.map((item) => ({
+            Delete: { TableName, Key: { kind, id: item.id } },
+          })),
+        }),
+      );
+    }
+  }
 }

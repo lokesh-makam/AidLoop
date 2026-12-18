@@ -1,6 +1,9 @@
+import { TeamLinks } from "./People";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
+  batchRef,
+  type Lot,
   bins,
   responsibilities,
   outstanding,
@@ -20,6 +23,56 @@ import { api, Failure, useApp } from "./api";
 import { TaskActions, RequestActions } from "./Actions";
 import { Form, Field, PlaceForm, Resolve } from "./Forms";
 import { date, words, item } from "./format";
+function SelectLot({ stock, clean }: { stock: string; clean: boolean }) {
+  const q = useQuery({
+    queryKey: ["batches", stock],
+    queryFn: () => api<Lot[]>("batches/" + stock),
+  });
+  if (q.error) return <Failure error={q.error} retry={q.refetch} />;
+  const field = clean ? "quarantined" : "available";
+  const options = q.data
+    ?.filter((l) => l[field])
+    .map(
+      (l) => [l.id, batchRef(l.id) + " · " + l[field] + " " + field] as const,
+    );
+  return options && options.length > 1 ? (
+    <Field
+      name="batchId"
+      title="Physical batch for removals or reinspection"
+      options={options}
+    />
+  ) : null;
+}
+function Lots({ stock }: { stock: string }) {
+  const q = useQuery({
+    queryKey: ["batches", stock],
+    queryFn: () => api<Lot[]>("batches/" + stock),
+  });
+  if (q.error) return <Failure error={q.error} retry={q.refetch} />;
+  return (
+    <div className="stack">
+      <h2>Warehouse batches</h2>
+      <p>
+        Keep each label with its supplies. Inspect items awaiting cleaning
+        before checking returned stock from the same batch.
+      </p>
+      {q.data?.map((l) => (
+        <div key={l.id}>
+          <b>{batchRef(l.id)}</b> · {l.available} available · {l.reserved}{" "}
+          reserved · {l.inTransit} in transit · {l.pending} under review ·{" "}
+          {l.delivered} delivered · {l.quarantined} quarantine{" "}
+          {l.offerId ? (
+            <Link to={"/offers/" + l.offerId}>Donation {ref(l.offerId)}</Link>
+          ) : (
+            l.source && (
+              <Link to={"/pickups/" + l.source}>Pickup {ref(l.source)}</Link>
+            )
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
 function Impact({
   kind,
   id,
@@ -233,6 +286,17 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
         <>
           {person(t)}
           <Timeline delivery={t} />
+          {t.parts?.length && (
+            <p>
+              {t.dispatchedAt
+                ? "Dispatched"
+                : "Check batch labels before collecting"}{" "}
+              ·{" "}
+              {t.parts
+                .map((p) => batchRef(p.id) + " × " + p.quantity)
+                .join(", ")}
+            </p>
+          )}
           <p>From {location(point(t.pointId))}</p>
           <p>To {location(shelter(t.shelterId))}</p>
           <p>
@@ -321,6 +385,11 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
             Request {ref(a.requestId)}
           </Link>
           <p>{a.delivered} confirmed</p>
+          {a.parts?.map((p) => (
+            <p key={p.id}>
+              {batchRef(p.id)} · {p.quantity} units
+            </p>
+          ))}
           {a.deliveryId && (
             <Link to={"/deliveries/" + a.deliveryId}>
               Delivery {ref(a.deliveryId)}
@@ -383,6 +452,7 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
             question="Record this movement?"
             build={(v) => ({ ...v, quantity: Number(v.quantity) })}
           >
+            <SelectLot stock={s.id} clean={clean} />
             <Field
               name="decision"
               title="Action"
@@ -422,14 +492,17 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
         when: s.updatedAt,
         status: s.available + " available",
         detail: (
-          <div className="counts">
-            {bins.map((b) => (
-              <span key={b}>
-                {b === "inTransit" ? "in transit" : b}
-                <strong>{s[b]}</strong>
-              </span>
-            ))}
-          </div>
+          <>
+            <Lots stock={s.id} />
+            <div className="counts">
+              {bins.map((b) => (
+                <span key={b}>
+                  {b === "inTransit" ? "in transit" : b}
+                  <strong>{s[b]}</strong>
+                </span>
+              ))}
+            </div>
+          </>
         ),
         actions: (
           <>
@@ -489,7 +562,7 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
         ),
     }));
   },
-  users: ({ d, shelter, send, busy, tasks }) => {
+  users: ({ d, shelter, send, busy, tasks, user }) => {
     return d.users.map((u) => ({
       id: u.id,
       title: u.name,
@@ -515,19 +588,25 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
             ))}
         </>
       ),
-      actions: u.role !== "Coordinator" && (
-        <button
-          disabled={busy}
-          onClick={() =>
-            send(
-              "users/" + u.id,
-              { active: !u.active, version: u.version },
-              "Change account access?",
-            )
-          }
-        >
-          {u.active ? "Deactivate" : "Activate"}
-        </button>
+      actions: (
+        <>
+          <TeamLinks member={u} />
+          {!user.demo &&
+            (u.role !== "Coordinator" || (user.isOwner && !u.isOwner)) && (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  send(
+                    "users/" + u.id,
+                    { active: !u.active, version: u.version },
+                    "Change account access?",
+                  )
+                }
+              >
+                {u.active ? "Deactivate" : "Activate"}
+              </button>
+            )}
+        </>
       ),
     }));
   },
@@ -553,11 +632,25 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
       sub: n.resource + " · " + ref(n.entity),
       when: n.createdAt,
       status: n.read ? "Read" : "Unread",
-      detail: d[n.resource as Resource]?.some((r) => r.id === n.entity) ? (
-        <Link to={"/" + n.resource + "/" + n.entity}>Open record</Link>
-      ) : (
-        <p>This record is no longer assigned to you.</p>
-      ),
+      detail:
+        n.resource === "offers" ? (
+          <Link to={"/offers/" + n.entity}>Open donation</Link>
+        ) : n.resource === "users" &&
+          d.users.some((u) => u.id === n.entity && u.approval === "PENDING") ? (
+          <Link
+            to={
+              d.users.find((u) => u.id === n.entity)?.role === "Shelter"
+                ? "/shelter-applications"
+                : "/volunteer-applications"
+            }
+          >
+            Review application
+          </Link>
+        ) : d[n.resource as Resource]?.some((r) => r.id === n.entity) ? (
+          <Link to={"/" + n.resource + "/" + n.entity}>Open record</Link>
+        ) : (
+          <p>This record is no longer assigned to you.</p>
+        ),
       actions: !n.read && (
         <button disabled={busy} onClick={() => send("notifications/" + n.id)}>
           Mark as read

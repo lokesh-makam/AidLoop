@@ -1,3 +1,4 @@
+import { syncPickup } from "./offers";
 import { z } from "zod";
 import {
   account,
@@ -31,25 +32,40 @@ async function safeClosure(
   key: string,
 ) {
   await op.revise();
-  const [users, deliveries, pickups, requests, allocations, discrepancies] =
-    await Promise.all([
-      list("users"),
-      list("deliveries"),
-      list("pickups"),
-      list("requests"),
-      list("allocations"),
-      list("discrepancies"),
-    ]);
-  const summary = responsibilities(kind, key, {
+  const [
     users,
     deliveries,
     pickups,
     requests,
     allocations,
     discrepancies,
+    receipts,
+  ] = await Promise.all([
+    list("users"),
+    list("deliveries"),
+    list("pickups"),
+    list("requests"),
+    list("allocations"),
+    list("discrepancies"),
+    list("receipts"),
+  ]);
+  const summary = responsibilities(kind, key, {
+    users,
+    deliveries,
+    pickups: [...pickups, ...receipts],
+    requests,
+    allocations,
+    discrepancies,
   });
   check(
-    !summary.blocked,
+    !summary.blocked &&
+      !(
+        kind === "collection-points" &&
+        [...pickups, ...receipts].some(
+          (p) =>
+            p.pointId === key && !["CANCELLED", "COMPLETED"].includes(p.status),
+        )
+      ),
     "Release assignments, transfer custody or resolve inspections and in-transit supplies before deactivation.",
   );
 }
@@ -83,7 +99,10 @@ export async function directory(
       return user.id;
     }
     const m = await must("users", key);
-    check(m.role !== coord, "Coordinator cannot be deactivated.");
+    check(
+      m.role !== coord || (!!op.user.isOwner && !m.isOwner),
+      "Only the owner can manage other coordinators. The owner must stay active.",
+    );
     requireVersion(m, body);
     m.active = z.object({ active: z.boolean() }).parse(body).active;
     if (!m.active) await safeClosure(op, resource, key);
@@ -136,23 +155,42 @@ export async function pickups(
   key: string | undefined,
   action: string | undefined,
   body: unknown,
+  receipt = false,
 ) {
+  const resource = receipt ? "receipts" : "pickups";
   let p: Pickup;
   if (!key) {
     op.require(coord);
     p = { ...row(), ...donation.parse(body), status: "OPEN" };
-    op.event("pickups", p, "Donation registered");
+    op.event(resource, p, "Donation registered");
   } else {
-    p = await must("pickups", key);
-    if (action === "edit") {
+    p = await must(resource, key);
+    if (receipt) {
       op.require(coord);
+      check(
+        action === "inspect" || action === "receive" || action === "cancel",
+        "Invalid receipt operation.",
+        400,
+      );
+    }
+    if (action === "receive") {
+      requireState(p, "OPEN");
+      await op.active("collection-points", p.pointId!);
+      p.lines = z
+        .object({ lines: z.array(line).min(1).max(12) })
+        .parse(body).lines;
+      p.status = "INSPECTION_PENDING";
+      op.event(resource, p, "Warehouse receipt recorded", coord);
+    } else if (action === "edit") {
+      op.require(coord);
+      check(!p.offerId, "Cancel the linked offer to change these details.");
       requireState(p, "OPEN");
       const { version } = z
         .object({ version: z.number().int().positive() })
         .parse(body);
       check(p.version === version, "Donation changed. Refresh before editing.");
       Object.assign(p, donation.parse(body));
-      op.event("pickups", p, "Donation updated");
+      op.event(resource, p, "Donation updated");
     } else if (action === "collect") {
       op.assigned(p);
       requireState(p, "CLAIMED");
@@ -165,12 +203,12 @@ export async function pickups(
       p.lines = lines;
       p.status = "COLLECTED";
       delete p.expires;
-      op.event("pickups", p, "Donation collected", coord, p.volunteerId);
+      op.event(resource, p, "Donation collected", coord, p.volunteerId);
     } else if (action === "submit") {
       if (op.user.role !== coord) op.assigned(p);
       requireState(p, "COLLECTED");
       p.status = "INSPECTION_PENDING";
-      op.event("pickups", p, "Inspection pending", coord);
+      op.event(resource, p, "Inspection pending", coord);
     } else if (action === "inspect") {
       op.require(coord);
       requireState(p, "INSPECTION_PENDING");
@@ -239,7 +277,7 @@ export async function pickups(
           ["Needs cleaning", counts["Needs cleaning"]],
           ["Damaged", counts.Damaged],
         ] as const)
-          if (n) await inspect(op, p.id, { ...l, condition, quantity: n });
+          if (n) await inspect(op, p, { ...l, condition, quantity: n });
       }
       if (adjustments.length)
         op.event(
@@ -248,18 +286,19 @@ export async function pickups(
           "Inspection adjusted · " + adjustments.join(" / "),
         );
       p.status = "COMPLETED";
-      op.event("pickups", p, "Collection inspected", coord, p.volunteerId);
+      op.event(resource, p, "Collection inspected", coord, p.volunteerId);
     } else if (action === "cancel") {
       op.require(coord);
       requireState(p, "OPEN", "CLAIMED");
       p.status = "CANCELLED";
-      op.event("pickups", p, "Pickup cancelled", p.volunteerId);
+      op.event(resource, p, "Pickup cancelled", p.volunteerId);
     } else op.assignment("pickups", p, action ?? "");
   }
-  op.tx.put("pickups", p);
+  if (p.offerId) await syncPickup(op, p, action);
+  op.tx.put(resource, p);
   return p.id;
 }
-async function inspect(op: Operation, key: string, l: Line) {
+async function inspect(op: Operation, p: Pickup, l: Line) {
   const s = await op.stock(stockId(l.pointId, l), l);
   await op.move(
     s,
@@ -270,8 +309,9 @@ async function inspect(op: Operation, key: string, l: Line) {
         ? "quarantined"
         : "available",
     l.quantity,
-    key,
+    p.id,
     "Inspection: " + l.condition,
+    { pickup: p },
   );
 }
 export async function inventory(
@@ -282,9 +322,10 @@ export async function inventory(
 ) {
   op.require(coord);
   const s = await op.stock(key);
-  const { quantity, reason, decision } = z
+  const { quantity, reason, decision, batchId } = z
     .object({
       quantity: count,
+      batchId: id.optional(),
       reason: text,
       decision: z.enum(["approve", "reject", "add", "remove"]),
     })
@@ -300,6 +341,7 @@ export async function inventory(
       quantity,
       key,
       reason,
+      { batchId },
     );
   } else if (
     action === "correct" &&
@@ -312,6 +354,7 @@ export async function inventory(
       quantity,
       key,
       reason,
+      { batchId },
     );
   } else throw new Problem(400, "Invalid inventory action.");
   op.event("inventory", s, decision + " " + quantity + " · " + reason);

@@ -2,7 +2,7 @@
 
 **Relief Coordination Platform** · From donation to verified delivery.
 
-AidLoop was inspired by the official Blanket Run problem statement from AWS Winter Hacks 2026. It helps a coordinator see which donations actually arrived, what passed inspection, which shelters still need supplies, and who has custody of stock. Volunteers claim tasks. Shelter representatives request supplies and confirm receipts. The local database starts empty.
+AidLoop was inspired by the official Blanket Run problem statement from AWS Winter Hacks 2026. One installation serves one relief organisation. Visitors can see public needs, register, and offer supplies. The coordinator reviews offers and applications. Volunteers collect and deliver supplies, and shelters confirm physical receipt. Only accepted units enter usable inventory. The operational database starts empty. The [interactive demo](http://localhost:5173/demo) creates fictional data inside a separate temporary workspace.
 
 ## Start in the AidLoop directory
 
@@ -18,27 +18,47 @@ npm run dev
 
 1. Start Docker Desktop before the database. The first build downloads the pinned Amazon image. Compose builds the dedicated `aidloop-dynamodb:local` image and waits for the database to respond.
 2. Initialization creates the table, indexes and TTL configuration. It generates a local HMAC key in the ignored `.env` if missing. Repeating initialization preserves existing records.
-3. Enter a full name, email and a unique 12–128 character password in the terminal. Password input is hidden. The first coordinator and the setup lock are created in one transaction. There are no default credentials or public registration. If the app is already running after initialization, use a second terminal for setup.
+3. Enter the first coordinator's name, email and a unique 12–128 character password twice. The terminal hides the password. Supply the organisation name, description, public contact email and phone, city, service areas and comma-separated supply categories. Blank categories selects all. The owner, profile and setup lock are created together. There is no default administrator login.
 4. Open [AidLoop](http://localhost:5173). The API is at [localhost:4000](http://localhost:4000/api/health). The health check verifies table access. DynamoDB Local listens on `127.0.0.1:8000`. Its root URL requires signed database requests.
 5. For subsequent starts run `npm run db:start` and `npm run dev`. Stop the server with Ctrl+C and optionally stop the database with `docker compose stop dynamodb`. Keep the named volume. Removing it deletes the local history.
 
 For custom settings, copy [.env.example](.env.example) to `.env` **before** first initialization or edit the existing file. Preserve `OTP_KEY`. Configure `PORT`, `WEB_PORT`, `DB_PORT`, `TABLE_NAME`, `CLAIM_MINUTES` and `OTP_SECONDS`. Restart affected services after changes. If health returns 503, check `docker compose ps`, `docker compose logs --tail 40 dynamodb`, the port and table name, then run `npm run db:init`. No fallback storage is used.
 
+## Upgrade an existing installation
+
+Keep the existing Docker volume, table name and local key. Run `npm run db:init` once after updating the source, then restart `npm run dev`. Initialization and setup both check the existing bootstrap marker. Version 2 promotes the original coordinator to owner in a conditional transaction, records the migration and preserves passwords, IDs, history and assignments. An ambiguous original owner causes a safe stop. Existing staff without an approval field retain their approved status.
+
+Sign in at [Coordinator login](http://localhost:5173/admin/login) and complete **Organisation settings**. Existing locations are private by default. Add or activate a **Collection point** before approving pickup offers. Enable **Public drop-offs** on each warehouse whose address and hours should be public. Set home pickup and general donation preferences under settings. Without a configured profile the website can take registrations, but new donor offers require configured categories and a supported donation method.
+
+## Access and recovery
+
+- [Home](http://localhost:5173) · [Current needs](http://localhost:5173/needs) · [How it works](http://localhost:5173/how-it-works) · [Create account](http://localhost:5173/register) · [Sign in](http://localhost:5173/login)
+- Registration routes are `/register/donor`, `/register/volunteer` and `/register/shelter`. Replace `register` with `login` for the contextual sign-in pages. A protected link preserves its destination, including the selected campaign. The server assigns one role per account.
+- [Donor](http://localhost:5173/donor) access is immediate. [Volunteers](http://localhost:5173/volunteer) and [shelters](http://localhost:5173/shelter) start at `/application`. In the [coordinator workspace](http://localhost:5173/coordinator), open the corresponding applications list. Approve, request changes or decline with a reason. Check a representative's authority before linking to an existing shelter. Matching names confer no access. Review and disable or reactivate accounts in **Team accounts**.
+- Only the owner can invite another coordinator from **Team accounts**. Share the single-use link privately with the verified recipient. It expires after 24 hours. They set a password at `/reset-password` and sign in. The original owner cannot be deactivated.
+- Use [Forgot password](http://localhost:5173/forgot-password) to notify the team. After verifying identity, the owner opens the account and chooses **Create reset link**. The link lasts 30 minutes. The owner can recover access using `npm run recover` from a trusted private terminal on the installation. Never share a screenshot of that terminal. Links use a URL fragment and the database stores only token hashes. The app sends no email or SMS.
+
+## Evaluator tour
+
+Open [Explore demo](http://localhost:5173/demo) in its own browser profile. No credentials are required. Starting the tour replaces that profile's sign-in. Switch roles using the banner. The guide observes actual records and can be hidden. The prepared glove delivery is ready under **Shelter → Quick tour**. Enter the physical count, copy the displayed code, close the dialog and switch to **Volunteer → Quick tour → Enter code**.
+
+For a full run, use **Donor** to offer ten unsized blankets with a future pickup time. Follow **Open step** or **Continue as**. Accept the offer as coordinator, claim it as volunteer, record the actual count and submit for inspection. Approve usable units as coordinator. Request ten matching blankets as shelter. Approve the request and reserve stock as coordinator. Create a delivery for the blankets. As volunteer claim, collect, dispatch and request confirmation. Generate a receipt code as shelter and enter it as volunteer. Review the batch outcome in **My donations** and **Donation offers**.
+
+Each evaluator receives a random server-issued session. The server maps it to a private workspace, prefixes every operational partition and both secondary indexes, and expires the workspace after two hours. Switching replaces the session and reloads the browser. Reset creates a fresh isolated workspace. Exit revokes access. Expired rows are removed by the local cleanup job. The regular scheduler only queries ordinary records. Demo creation is limited to ten starts or resets per IP per ten-minute window, with rate limits on switches and changes. Invitations, credential operations and private organisation settings are unavailable in the demo.
+
 ## Run a complete relief cycle
 
-For a fictional demonstration, follow the steps below using names such as River House and addresses at `example.org`. Manual entries persist in your selected table. To isolate them, set `TABLE_NAME=BlanketRunDemo` in a separate terminal with `export TABLE_NAME=BlanketRunDemo`, run `npm run db:init` and `npm run setup`, then run `npm run dev` there with the usual servers stopped. Leave that terminal to return to the default configuration. There is no default seed or shared password.
+Use separate browser profiles for simultaneous users. Each profile shares one session across tabs. Use actual authorised information in the operational workspace. The public campaign is independent of any shelter's private request.
 
-Use separate browser profiles for the three roles. Tabs in one profile share the same session. Select a record row to view its details and actions.
-
-1. **Coordinator** — Register a receiving location under **Collection points** and a recipient under **Shelters**. Use **Team accounts → New account** to create a Volunteer and a Shelter account. Select the registered shelter for its representative. Give each person a separate initial password privately. Users can change passwords in the account menu.
-2. **Coordinator** — Open **Donation pickups → New donation**. Enter a public locality and city separately from the private address and instructions. Include an email or phone number with 7–15 digits, a future pickup time and estimated item lines. Coordinators can edit a donation while it is open. Reload if another update wins a conflict. Offers never add stock. Available tasks are searchable by locality. Legacy offers without a locality show “Area not supplied”. The server never derives it from an address. Only the assigned volunteer can read donor details during active work. Private instructions and contact details disappear on release, expiry, cancellation, completion or handoff.
-3. **Volunteer** — Open **Donation pickups → Available**, claim the pickup, record actual quantities, sizes, conditions, receiving points and notes. Add separate lines for different conditions. Submit for inspection.
-4. **Coordinator** — Open **Inspections**. Split each reported line among New, Good, Needs cleaning and Damaged. The quantities must sum to the physical count. Expand **Correct physical count** and enter a reason if the count differs from the volunteer report. Both records are retained. Check **Inventory** and **Stock movements**. New and good supplies become available. Cleaning holds stock in quarantine. Reinspect cleaned or returned supplies before reuse. Damaged donations go to rejected stock. Corrections require a reason.
-5. **Shelter** — Open **Supply requests → New request** and submit matching categories and sizes, priority and a future deadline. Multiple lines are submitted atomically and linked, with independent review and fulfillment for each line. For Other supplies use the name registered by the coordinator.
-6. **Coordinator** — Approve a request, review **Recommendations**, then reserve stock. Under **Allocations** open each approved source and create a delivery. A request can have ten reserved sources at once. Shortages reflect insufficient compatible stock. Deferred units can be reserved in another batch after collection or release. Rejected proposals remain excluded across edits until **Reconsider proposal** is selected. Other requests can use the unreserved stock.
-7. **Volunteer** — Claim the delivery, collect supplies, dispatch and request confirmation at the destination. The task lists show deadlines and claim expiry. The delivery timeline uses recorded events. Return from a detail view to restore the prior filters, sorting, tab and page.
-8. **Shelter** — Open **Deliveries → Verify receipt**. Enter the cumulative amount physically received, generate a six-digit code and share it directly with the assigned volunteer. A new code invalidates the old one.
-9. **Volunteer** — Enter the code on the delivery. Check the confirmed quantity, request progress, inventory ledger, notifications and activity history. The coordinator can export inventory, request and delivery CSVs under **Reports**.
+1. **Coordinator** — Publish a need in **Donation needs** or draft one from an approved shortage under **Recommendations**. Use a public area and description. Edit, pause, resume or close it. The progress bar uses accepted quantities. Offered and collected quantities are separate. Remaining units never go below zero.
+2. **Donor** — Choose **Donate** on a requirement or make a general donation. Enter items, quantities, condition, optional sizes and notes. Choose pickup or self-drop, review and confirm. Track the reference in **My donations**. Respond to clarification or cancel while awaiting review.
+3. **Coordinator** — Review **Donation offers**. Choose a receiving point and confirm the pickup schedule, or approve the selected public warehouse. A self-drop creates a receipt without a volunteer pickup. Use **Self-drop receipts → Record receipt** on physical arrival. For offline donors use **Donation pickups → New donation** without registering an account.
+4. **Volunteer** — For pickups, claim the task, check the private instructions, record the actual items and submit for inspection. A coordinator can cancel an uncollected task, including an assigned pickup. Supplies already collected must follow physical inventory procedures.
+5. **Coordinator** — Open **Inspections**. Classify the physical count as new, good, needing cleaning or damaged. Only new and good units become available immediately. Label each physical lot with the reference in inventory. Keep lots separate through storage, dispatch and returns. Reinspect cleaning stock before returned units within the same lot.
+6. **Shelter** — Open **Supply requests → New request**. Submit matching categories, sizes, priority and a future deadline. The coordinator approves the request, reviews eligible warehouses and remaining stock under **Recommendations**, confirms the reservation and selects **Create delivery**.
+7. **Volunteer** — Claim the delivery. Verify labels and quantities before collecting the reserved stock. Dispatch and request confirmation upon arrival. If labels do not match, stop and ask the coordinator to investigate.
+8. **Shelter** — Select **Verify receipt**, enter the cumulative physical count and generate a six-digit code. Share it with the assigned volunteer. The volunteer enters the code to confirm. The donor can check the recorded progress without seeing the recipient's identity.
+9. **Coordinator** — Reconcile exceptions and review inventory, request balances, stock movements and reports.
 
 ### Exceptions
 
@@ -64,7 +84,7 @@ flowchart LR
     Repository -.-> Cloud[Amazon DynamoDB]
 ```
 
-Solid paths run locally. Dashed paths show the AWS target. The frontend uses React Router, TanStack Query, React Hook Form, Zod, Tailwind CSS, Lucide and locally bundled Inter. Express, Helmet, Node crypto, the AWS SDK v3 and serverless-http support the backend. Strict TypeScript, Vite, esbuild, tsx, ESLint, Prettier, Node's test runner and Playwright support development. Exact dependency versions and package license metadata are recorded in the npm lockfile. The project was implemented and tested with OpenAI Codex.
+Solid paths run locally. Dashed paths show the AWS target. The frontend uses React Router, TanStack Query, Zod, Tailwind CSS, Lucide and locally bundled Inter. Express, Helmet, Node crypto, the AWS SDK v3 and serverless-http support the backend. Strict TypeScript, Vite, esbuild, tsx, ESLint, Prettier, Node's test runner and Playwright support development. Exact dependency versions and package license metadata are recorded in the npm lockfile. The project was implemented and tested with OpenAI Codex.
 
 ### Database and consistency
 
@@ -73,6 +93,10 @@ The `BlanketRun` table uses a resource partition `kind` and sort key `id`. Each 
 | Partition | Lookup and purpose |
 | --- | --- |
 | users, emails, sessions | User ID, hashed email or Cognito binding, hashed session ID |
+| organisation, campaigns | Single public profile, independently published needs by status |
+| offers, receipts | Donor ID and status, linked task, warehouse, inspection and journey |
+| tokens | Single-use invitations and password recovery, expiry and epoch |
+| demoSessions, demoCleanup | Hashed access token and workspace expiry records |
 | collection-points, shelters | Location ID, active flag and optional coordinates |
 | pickups, deliveries | Task ID, volunteer index, pickup status or delivery shelter |
 | inventory | Hash of point, category, custom supply and size. Indexes by point and category |
@@ -80,6 +104,8 @@ The `BlanketRun` table uses a resource partition `kind` and sort key `id`. Each 
 | discrepancies, movements | Delivery exception and append-only stock transitions |
 | notifications, reads, audit | Audience, per-user read state, actor and entity history |
 | meta, keys, rate, otp | Setup lock, plan revision, idempotency and reminder markers, counters and confirmation challenges |
+
+Inventory records carry a versioned batch ledger alongside bin totals. Pre-existing inventory becomes an unattributed balance on its next movement. Each new inspection groups like items by source receipt and warehouse. Reservations select eligible lots in receipt order. Releases restore the selected lots. Allocation and delivery records carry the label and quantity list. When a mixed-lot receipt is short, the confirmed aggregate is recorded immediately, but attribution waits for a verified breakdown of returns, losses and damage or a subsequent verified receipt. The ledger checks conservation including the unresolved pool on every transfer. Reinspection of a return never counts as a second new campaign contribution.
 
 Every stock transfer validates integer quantities and the source balance. The transaction includes state changes, stock, ledger, audit, relevant notifications, user version and operation key. A stale version aborts the entire write. HTTP 409 indicates a conflict. Reload before retrying a business decision. The SDK uses bounded retries for transient failures.
 
@@ -91,6 +117,11 @@ All paths below start with `/api`. Local browser mutations send JSON, `X-Blanket
 
 | Method | Endpoint or action |
 | --- | --- |
+| GET | `public/organisation`, `public/needs`, `public/needs/{id}` |
+| POST | `auth/register/{donor,volunteer,shelter}`, `auth/forgot-password`, `auth/reset-password`, `team-links`, `application`, `applications/{id}` |
+| GET, PATCH or POST | `organisation`, `campaigns` and campaign edits by ID. Pause, resume and close operations use POST |
+| GET | `offers`, `offers/{id}`, `offers/{id}/tracking`, `batches/{stockId}`, `demo/guide` |
+| POST | `offers`, `offers/{id}/{accept,reject,clarify,reply,cancel}`, `receipts/{id}/{receive,inspect,cancel}`, `demo/{start,switch,reset,exit}` |
 | GET | `deliveries/{id}/timeline`, `health`, `auth/session`, `auth/me`, `dashboard`, `allocations/recommend`, `reports/{inventory,requests,deliveries}` |
 | GET | `/{resource}` with `page`, `limit` and `q`, or `/{resource}/{id}`. Coordinator index queries can select `owner` or `group` |
 | POST | `auth/login`, `auth/logout`, `auth/change-password` |
@@ -136,6 +167,7 @@ npm test
 npm run test:integration
 npm run test:e2e
 npm run test:ui
+npm run test:public
 npm run test:scale
 npm run test:restart
 npm run build
@@ -144,6 +176,7 @@ npm audit
 
 If Chrome is unavailable, run `npx playwright install chromium` before browser tests. The build writes `frontend/dist`, `backend/dist/server.cjs` and `backend/dist/lambda.cjs`. Bundles include backend dependencies.
 
+- `test:public` uses port 15178 for public registration, mobile onboarding, both donation methods, mixed-donor verification and two demo sessions.
 - `test:e2e`, `test:ui` and `test:scale` start temporary APIs and Vite on ports 15173, 15175 plus 15177, and 15174 respectively. They cover the relief cycle, the role and viewport matrix, fault recovery and a larger fictional dataset. UI screenshots go to the ignored `test-results/` folder.
 - `test:restart` uses a separate Docker Compose project on ports 18131, 14131 and 15176. It automates setup, runs the Chrome workflow, deliberately stops that database, checks the error responses, recreates its container and compares the saved records. Expected connection errors appear during the outage. It removes only its disposable Compose stack and volume.
 
@@ -166,6 +199,8 @@ npm run test:sam
 
 The health event uses the configured local table. `test:sam` discovers the network via the Compose DynamoDB container. Set `SAM_NETWORK` for a custom network and substitute its name in the optional health command. The first run needs a compatible Lambda runtime image. The test uses `--skip-pull-image` to reuse a cached image. It invokes the actual HTTP and scheduler Lambda handlers against a fresh test table, from donation through verified delivery, final balances, reminders and an unauthorized inventory read. Synthetic API Gateway identity claims exercise local subject mapping. Live Cognito, JWT validation and cloud resources remain untested.
 
+The HTTP API defaults to Cognito. Only GET under `/api/public/{proxy+}` and POST to `/api/auth/register/{kind}` opt out. The Lambda registration adapter persists a role-bound application and returns `provisioningRequired`. Before release it needs a verified Cognito provisioning adapter and browser token flow. Password recovery, invitations and browser demo sessions run locally. Keep the operational catch-all protected when adding a cloud demo entry point.
+
 ### Future release procedure
 
 Only after explicit deployment authorization and a review of AWS cost, IAM, data retention and region choices:
@@ -178,11 +213,9 @@ Only after explicit deployment authorization and a review of AWS cost, IAM, data
 ### Current scope and limits
 
 - No AWS deployment, live Cognito connection, outbound email or SMS. Notifications are in-app. The hosted frontend authentication and identity provisioning work above remains for the AWS phase.
-- The dashboard refreshes a role-scoped snapshot every 20 seconds. Audit and movement histories are loaded separately with server filtering before pagination. Recent activity uses a small cached query. Full CSV exports remain available. Aggregation and planning read entire relevant partitions and serialize plan-changing writes through one revision. For a large multi-region operation, partition by organization and region, add incremental aggregates and cursor-based reads, then load-test contention.
-- Each request line supports up to ten simultaneous reserved sources. Each donation or request submission supports twenty lines. The repository rejects transactions over 100 actions. Divide very large requirements into smaller lines before requesting allocation.
-- Distances are estimates between coordinates. There is no route optimization or GPS tracking. Receiving locations are chosen at collection, so pending counts at a point include only collections with a recorded destination.
+- The dashboard refreshes a role-scoped snapshot every 20 seconds. Audit and movement histories are loaded separately with server filtering before pagination. Recent activity uses a small cached query. Full CSV exports remain available. Aggregation and planning read entire relevant partitions and serialize plan-changing writes through one revision. For larger installations, add incremental aggregates and cursor-based reads and load-test contention.
+- Each request line supports up to ten simultaneous reserved sources. A public offer supports twelve lines. Offline donations and request submissions support twenty. A stock ledger has a conservative 350 KB size guard. Split very large intake across receiving points and implement ledger archival before high-volume production use. The repository rejects transactions over 100 actions. Divide very large requirements into smaller lines before requesting allocation.
+- Distances are estimates between coordinates. There is no route optimization or GPS tracking. Offline receiving locations are chosen at collection, so pending counts at a point include only collections with a recorded destination.
 - Local validation used an Apple Silicon Mac and headless Chrome. Vite may report third-party Zod comment annotations. SAM CLI may report Python cryptography deprecations. These warnings did not prevent the local builds or invocation.
 
-## Suggested demonstration under three minutes
-
-Use isolated, non-sensitive records for a recorded demonstration. Open the three signed-in profiles in advance. Spend 30 seconds on the donation and contested claim, 30 on inspection and balances, 35 on prioritization and reservation, 45 on dispatch and verified receipt, and 25 on the ledger, reports and the real SAM Local health invocation. Keep passwords, confirmation codes and contact information out of the recording. Review the repository and video before any publication.
+Keep private contact details, passwords and live confirmation codes out of recordings. Use only the dedicated demo for evaluator exploration.

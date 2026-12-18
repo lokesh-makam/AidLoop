@@ -91,6 +91,22 @@ Resources:
               Action: [dynamodb:DescribeTable, dynamodb:GetItem, dynamodb:Query, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem, dynamodb:ConditionCheckItem]
               Resource: [!GetAtt Operations.Arn, !Sub '${Operations.Arn}/index/*']
       Events:
+        PublicInformation:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /api/public/{proxy+}
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        PublicRegistration:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref Api
+            Path: /api/auth/register/{kind}
+            Method: POST
+            Auth:
+              Authorizer: NONE
         Requests:
           Type: HttpApi
           Properties:

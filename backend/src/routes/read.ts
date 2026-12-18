@@ -1,9 +1,43 @@
 import type { Express } from "express";
 import { z } from "zod";
 import { list, must } from "../repositories/store";
-import { check } from "../errors";
+import { tracking, legacy } from "../services/batches";
+
+import { role } from "../auth/http";
+import { allowed, check } from "../errors";
 import { resource, snapshot, view } from "../services/views";
 export function mountRead(app: Express) {
+  app.get("/api/batches/:id", async (req, res) => {
+    role(req, "Coordinator");
+    const s = await must("inventory", req.params.id);
+    res.json((s.ledger ?? legacy(s)).lots);
+  });
+  app.get("/api/offers/:id/tracking", async (req, res) => {
+    role(req, "Donor", "Coordinator");
+    const o = await must("offers", req.params.id);
+    allowed(req.member.role === "Coordinator" || o.donorId === req.member.id);
+    res.json(await tracking(o));
+  });
+  app.get("/api/campaigns", async (req, res) => {
+    role(req, "Coordinator");
+    res.json(await list("campaigns"));
+  });
+  app.get("/api/offers{/:id}", async (req, res) => {
+    role(req, "Coordinator", "Donor");
+    const admin = req.member.role === "Coordinator";
+    if (req.params.id) {
+      const o = await must("offers", req.params.id);
+      allowed(admin || o.donorId === req.member.id);
+      res.json(o);
+      return;
+    }
+    const offers = admin
+      ? await list("offers")
+      : (await list("offers", "owner", req.member.id)).filter(
+          (o) => o.donorId === req.member.id,
+        );
+    res.json(offers.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+  });
   app.get("/api/dashboard", async (req, res) => {
     res.json(await snapshot(req.member));
   });

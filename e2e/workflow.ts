@@ -58,7 +58,7 @@ export async function workflow(
         errors.push(r.url() + " " + r.status());
     });
     p.on("dialog", (d) => d.accept());
-    await go(p, "");
+    await go(p, "login");
 
     await fill(p, "Email address", name + "@example.org");
     await p.locator("input[name=password]").fill(key);

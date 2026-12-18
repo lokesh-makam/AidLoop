@@ -1,3 +1,4 @@
+import { cleanupDemos } from "./services/demo";
 import { app, errors } from "./routes/app";
 import { config } from "./config";
 import { reminders } from "./jobs/reminders";
@@ -8,6 +9,7 @@ app.listen(config.PORT, "127.0.0.1", () =>
 async function tick() {
   try {
     await reminders();
+    await cleanupDemos();
   } catch (e) {
     console.error(
       "Reminder job failed. Check DynamoDB.",

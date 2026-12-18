@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import {
+  batchRef,
   conditions,
   categories,
   priorities,
@@ -142,6 +143,7 @@ export function PlaceForm({
         ...v,
         version: r?.version,
         active: v.active === "Active",
+        publicDrop: point ? v.publicDrop !== "Private" : undefined,
         latitude: v.latitude ? Number(v.latitude) : undefined,
         longitude: v.longitude ? Number(v.longitude) : undefined,
       })}
@@ -163,6 +165,16 @@ export function PlaceForm({
         />
         <Field name="contact" title="Phone or email" value={r?.contact} />
       </div>
+      {point && (
+        <Field
+          name="publicDrop"
+          title="Public drop-offs"
+          options={["Private", "Publish address and accept drop-offs"]}
+          value={
+            r?.publicDrop ? "Publish address and accept drop-offs" : "Private"
+          }
+        />
+      )}
       {point && <Field name="hours" title="Operating hours" value={r?.hours} />}
       <div className="pair">
         <Field
@@ -225,6 +237,7 @@ function Account() {
   );
 }
 function Supply({
+  pointId,
   prefix,
   item,
   collect,
@@ -232,6 +245,7 @@ function Supply({
   prefix: string;
   item?: Item;
   collect: boolean;
+  pointId?: string;
 }) {
   const { data } = useApp();
   const [category, setCategory] = useState<string>(
@@ -280,7 +294,11 @@ function Supply({
           <Field
             name={prefix + "pointId"}
             title="Receiving point"
-            options={choices(data["collection-points"])}
+            options={choices(
+              data["collection-points"].filter(
+                (p) => !pointId || p.id === pointId,
+              ),
+            )}
           />
           <Field name={prefix + "notes"} title="Collection notes" optional />
         </>
@@ -319,14 +337,18 @@ export function PickupForm({
     <Form
       path={
         pickup
-          ? "pickups/" + pickup.id + "/collect"
+          ? pickup.receipt
+            ? "receipts/" + pickup.id + "/receive"
+            : "pickups/" + pickup.id + "/collect"
           : edit
             ? "pickups/" + edit.id + "/edit"
             : "pickups"
       }
       submit={
         pickup
-          ? "Record collection"
+          ? pickup.receipt
+            ? "Record receipt"
+            : "Record collection"
           : edit
             ? "Save donation"
             : "Register donation"
@@ -403,7 +425,12 @@ export function PickupForm({
               </button>
             )}
           </div>
-          <Supply prefix={i + "-"} item={item} collect={!!pickup} />
+          <Supply
+            prefix={i + "-"}
+            item={item}
+            collect={!!pickup}
+            pointId={pickup?.pointId}
+          />
         </fieldset>
       ))}
       {lines.length < 20 && (
@@ -452,7 +479,7 @@ export function Inspect({ pickup: p }: { pickup: Pickup }) {
         e.preventDefault();
         if (valid)
           send(
-            "pickups/" + p.id + "/inspect",
+            (p.receipt ? "receipts/" : "pickups/") + p.id + "/inspect",
             { inspection: rows },
             "Post the inspected quantities to inventory?",
           );
@@ -549,16 +576,29 @@ export function Resolve({ issue }: { issue: Discrepancy }) {
     redeliver: 0,
   });
   const total = Object.values(quantities).reduce((a, b) => a + b, 0);
-  const { send, busy } = useApp();
+  const { send, busy, data } = useApp();
+  const delivery = data.deliveries.find((d) => d.id === issue.deliveryId);
+  const parts =
+    data.allocations.find((a) => a.id === delivery?.allocationId)?.parts ?? [];
   return (
     <form
       className="stack"
       onSubmit={(e) => {
         e.preventDefault();
-        const reason = new FormData(e.currentTarget).get("reason");
+        const fields = new FormData(e.currentTarget),
+          reason = fields.get("reason");
+        const identified =
+          parts.length > 1
+            ? parts.map(({ id }, i) => ({
+                id,
+                returned: Number(fields.get("return" + i)),
+                lost: Number(fields.get("loss" + i)),
+                damaged: Number(fields.get("damage" + i)),
+              }))
+            : undefined;
         send(
           "discrepancies/" + issue.id + "/resolve",
-          { version: issue.version, quantities, reason },
+          { version: issue.version, quantities, reason, identified },
           "Record this investigation and update inventory?",
         );
       }}
@@ -596,6 +636,39 @@ export function Resolve({ issue }: { issue: Discrepancy }) {
           ? balance - total + " left to investigate"
           : "Complete each quantity"}
       </p>
+      {parts.length > 1 && (
+        <>
+          <p>
+            Identify each exception by its physical batch label. Totals must
+            match the counts above. Leave unverified quantities under
+            investigation.
+          </p>
+          {parts.map((p, i) => (
+            <fieldset key={p.id}>
+              <legend>
+                {batchRef(p.id)} · {p.quantity - (p.writtenOff ?? 0)} units
+              </legend>
+              <div className="pair">
+                {[
+                  ["return", "Return"],
+                  ["loss", "Loss"],
+                  ["damage", "Damage"],
+                ].map(([k, title]) => (
+                  <Field
+                    key={k}
+                    title={title + " · " + batchRef(p.id)}
+                    type="number"
+                    min={0}
+                    max={p.quantity}
+                    value={0}
+                    name={k + i}
+                  />
+                ))}
+              </div>
+            </fieldset>
+          ))}
+        </>
+      )}
       <Field name="reason" title="Reason" />
       <button
         className="primary"
@@ -765,6 +838,7 @@ const actions: Record<string, [string, ReactNode]> = {
 export function Create({ page }: { page: string }) {
   const { user, open } = useApp();
   const a = actions[page];
+  if (user.demo && page === "users") return null;
   if (!a || user.role !== (page === "requests" ? "Shelter" : "Coordinator"))
     return null;
   return (

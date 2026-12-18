@@ -2,9 +2,12 @@ import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { ensureKey } from "./local-key";
 import { initialize } from "../backend/src/database/db";
-import { setup } from "../backend/src/auth/password";
+import { categories, organisation } from "../shared/model";
+import { setup, migrateOwner } from "../backend/src/auth/password";
 import { get } from "../backend/src/repositories/store";
 import { check } from "../backend/src/errors";
+const parseCategories = (v: string) =>
+  v.trim() ? v.split(",").map((s) => s.trim()) : categories;
 let hidden = false;
 const terminal = createInterface({
   input: process.stdin,
@@ -27,6 +30,7 @@ async function ask(prompt: string, secret = false) {
 try {
   await initialize();
   ensureKey();
+  await migrateOwner();
   if (await get("meta", "coordinator"))
     console.log("First coordinator already exists.");
   else {
@@ -37,7 +41,22 @@ try {
       (await ask("Confirm password: ", true)) === secret,
       "Passwords do not match.",
     );
-    await setup(name, email, secret);
+    const org = organisation.parse({
+      name: await ask("Organisation name: "),
+      description: await ask("Description: "),
+      email: await ask("Public email: "),
+      phone: await ask("Public phone: "),
+      city: await ask("City: "),
+      areas: await ask("Service areas: "),
+      categories: parseCategories(
+        await ask(
+          "Categories (" + categories.join(", ") + ", blank for all): ",
+        ),
+      ),
+      pickup: true,
+      general: true,
+    });
+    await setup(name, email, secret, org);
     console.log(
       "Coordinator created. Sign in at your local AidLoop workspace.",
     );

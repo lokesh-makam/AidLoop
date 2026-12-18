@@ -1,5 +1,55 @@
 # AidLoop QA report
 
+## Public platform and evaluator demo
+
+The current verification used the existing repository and an isolated source copy on macOS with Docker Desktop, DynamoDB Local and headless Chrome. The repository was initially clean at `8721a50`. Baseline checks began before the feature changes. The original suites passed, including the 15 unit and 36 integration tests. The original browser tests were updated for public routing, return-to-page login and explicit identification of mixed-batch exceptions. Their prior assertions remain in place.
+
+### Current execution results
+
+| Check | Result |
+| --- | --- |
+| `npm run lint`, `npm run typecheck`, `npm run build` | Passed. TypeScript, Vite and the server and Lambda bundles built locally. |
+| `npm test`, `npm run test:integration` | 15 unit and 39 integration tests passed, including nested tests. Zero failures or skips. |
+| `npm run test:e2e` | Passed the original pickup, partial receipt, return, request change, access, reporting and account workflows. |
+| `npm run test:ui` | Passed 51 original role and route combinations, 31 allowed pages, 22 details and two dialogs at nine sizes. Six lost commit responses reconciled once. |
+| `npm run test:public` | Passed new public, registration, mobile, donation, allocation, demo, organisation and invitation journeys in Chrome. |
+| `npm run test:scale` | The 500-pickup, 250-delivery fixture passed with 100 volunteers, 25 shelters, 250 requests and 1,250 movements. One measured snapshot was 690,061 bytes and took 45 ms locally. |
+| Fresh install | Copied 84 intended files without environment secrets, dependencies or generated output. `npm ci` installed 338 packages. `npm audit` reported zero known vulnerabilities. |
+| `npm run test:restart` | Verified `db:start`, `db:init`, interactive `setup` and `dev` in the fresh copy. Injected a database outage and verified safe errors, restart, existing cookies and 17 persisted groups. |
+| SAM | `sam validate -t infrastructure/template.yaml`, validation with `--lint`, `sam build -t infrastructure/template.yaml` and `npm run test:sam` passed. The run invoked Application 34 times and Scheduler twice using Docker and DynamoDB Local. |
+
+The restart comparison included users, inventory, requests, allocations, deliveries, pickups, movements, shelters, collection points, discrepancies, notifications, audit, organisation, campaigns, donor offers, receipts and batches. HTTP 503, 500 and loopback connection errors during the deliberate outage were expected. Disposable test tables and separate Compose projects kept fictional fixtures out of the operational data. Local health and public routes returned 200 after the real installation's idempotent owner migration. Anonymous dashboard access returned 401.
+
+### What the new tests established
+
+- [Identity and migration](backend/tests/onboarding.integration.ts) checked privilege injection, foreign shelter association, approvals, updates, rejection, disabled sessions, invitation reuse and expiry, reset expiry, owner protection and migration replay. A simulated prior inventory record retained its balances as unattributed stock after correction. The private owner-recovery command was separately exercised in a disposable terminal session.
+- [Offer and batch tests](backend/tests/donation.integration.ts) exercised both donation methods, concurrent acceptance, self-drop receipt, mixed inspection, allocation and resolution. They checked campaign pause, resume, over-target acceptance, cancellation, clarification and closure. Reinspection added the newly usable cleaning units without counting previously accepted returns again.
+- [Browser workflows A–G](e2e/public.ts) used two donors. The first offered 20, had 18 collected, 15 accepted, two quarantined and one rejected. The second delivered 15 directly. A reservation for 25 selected 15 and 10 in order. After 23 arrived, attribution stayed pending until a coordinator identified two returns from the second lot. Donor totals became 15 and eight confirmed. Aggregate stock showed 23 delivered, five available and four quarantined. The donor-overview and tracking routes expose no recipient identity.
+- [Evaluator isolation](backend/tests/demo.integration.ts) and the browser tests checked two simultaneous workspaces, the complete ten-step guided journey, quick verification, switching, reset, exit, expired access and cleanup. The service rejected a supplied workspace ID and demo access to private settings, real sign-in and invitation creation. A second evaluator and the ordinary inventory stayed unchanged.
+- [Concurrency](backend/tests/concurrency.integration.ts), [review regressions](backend/tests/review.integration.ts) and the new browser suite covered competing claims, stale plans, repeated codes, concurrent returns, interrupted submissions and immutable request ownership. The new donor flow retried a deliberately lost response and preserved a single offer.
+- The additional route matrix included public pages, all role-specific login and registration pages, the four workspaces, application review, campaigns, offers, receipts, quarantine, organisation settings and donation tracking. Width and height pairs were 320×568, 375×812, 390×844, 430×932, 768×1024, 1024×768, 1280×800, 1440×900 and 1920×1080. The tested pages passed overflow checks. These checks used browser emulation.
+- [SAM invocations](scripts/sam-test.ts) covered anonymous reads, protected denials, donor and volunteer registration, pending and approved access, publication, offer acceptance, the original pickup and distribution path, batch totals and reminders. The final inspected stock contained five available and 15 delivered with no live challenge.
+
+### Regressions resolved
+
+| Finding | Correction and check |
+| --- | --- |
+| Separate batch writes exceeded DynamoDB's 100-action transaction limit during a mixed 20-line inspection. | Embedded lot balances in the versioned stock row. The original 20-line transaction test and contention tests passed. |
+| Returning from login could lose the requested resource. | Redirect to the validated local destination after the session is saved. Direct inventory access and selected donation needs passed. |
+| Required empty options blocked general donations and approving a new shelter. | Made the campaign optional when general offers are enabled and the existing-shelter choice optional. Both Chrome paths passed. |
+| Mixed returns could not be safely assigned from total quantities alone. | Withhold donor attribution and require physical label counts. Invalid breakdowns failed and the verified mixed resolution passed. |
+
+### Scope of the result
+
+No deployment or live external messaging took place. SAM used synthetic verified-subject events. Hosted Cognito sign-in, Gateway authorization, IAM, hosted demo routing, managed TTL and physical devices still require separate verification. The local demo is time-limited. Warehouse staff must preserve batch labels and report actual counts. The ledger size guard, operational limits and restart instructions are in the [README](README.md). npm reported a deprecation notice for the existing ESLint release. Vite reported third-party Zod annotations and SAM CLI reported a Python cryptography deprecation warning. These did not block the checks.
+
+## Prior review archive
+
+The following material records the previous three-role version. Its counts, timings, coverage and session descriptions are historical.
+
+<details>
+<summary>Original review and regression matrix</summary>
+
 Relief Coordination Platform · Independent review follow-up · 18 December 2026 · macOS on Apple Silicon
 
 ## Result
@@ -149,3 +199,5 @@ A value-suppressed scan checked common credential formats and sensitive filename
 - No AWS deployment. Synthetic Gateway events supplied the identity claim. Live JWT validation, Cognito onboarding, IAM enforcement, hosted DynamoDB, API Gateway, Amplify, EventBridge delivery, Secrets Manager, SNS and CloudWatch remain unverified. Hosted sign-in and provisioning need the work described in [the release procedure](README.md#future-release-procedure).
 - Chrome viewport emulation covered mobile layouts. Physical phones, Safari, Firefox, every possible combination of control, page and fault, prolonged load and a complete audit of external logs were outside this run. Controlled outages tested service recovery. Transaction conflicts tested atomic rollback separately.
 - The clean install showed an ESLint deprecation notice. Rollup removed two third-party Zod comment annotations. SAM CLI emitted a Python cryptography deprecation warning and copied prebundled functions without a package manifest. These messages did not prevent builds or invocations. No unresolved critical failure was observed in the executed checks.
+
+</details>
