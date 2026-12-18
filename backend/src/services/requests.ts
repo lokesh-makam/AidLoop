@@ -1,6 +1,8 @@
 import { z } from "zod";
 import {
   activeNeed,
+  reducing,
+  reservationLimit,
   request,
   text,
   unallocated,
@@ -9,15 +11,39 @@ import {
 } from "../../../shared/model";
 import { allowed, check, Problem } from "../errors";
 import { list, must, row } from "../repositories/store";
-import { Operation, coord, progress, requireState, sku } from "./operations";
+import {
+  Operation,
+  coord,
+  progress,
+  requireState,
+  requireVersion,
+  sku,
+} from "./operations";
 import { approvedSupply } from "./collection";
 import { match, recommendations } from "./planner";
-export const change = z.object({
+const change = z.object({
   quantity: z.number().int().min(0).max(1000000),
   reason: text,
+  version: z.number().int().optional(),
 });
+export function parseChange(r: Need, body: unknown) {
+  const input = change.parse(body);
+  check(
+    input.version === undefined || input.version === r.version,
+    "Request changed. Refresh and preview the change again.",
+  );
+  check(input.quantity !== r.quantity, "Enter a different quantity.", 400);
+  return input;
+}
 export async function preview(r: Need, quantity: number) {
-  check(activeNeed(r) || r.status === "PENDING", "Request is closed.");
+  check(
+    activeNeed(r) ||
+      r.status === "PENDING" ||
+      (r.status === "FULFILLED" &&
+        r.change?.quantity === quantity &&
+        quantity > r.quantity),
+    "Request is closed.",
+  );
   check(quantity >= r.delivered, "Cannot reduce below confirmed deliveries.");
   const release = Math.max(0, r.delivered + r.committed - quantity);
   const reservations = (await list("allocations"))
@@ -32,7 +58,33 @@ export async function preview(r: Need, quantity: number) {
     release <= reservations.reduce((sum, a) => sum + a.quantity, 0),
     "Resolve in-transit items before reducing this request.",
   );
-  return { quantity, release, reservations };
+  const approval =
+    release > 0 || (r.status !== "PENDING" && quantity > r.quantity);
+  let additionalShortage = 0;
+  if (approval && quantity > r.quantity) {
+    const estimate = async (amount: number) =>
+      (
+        await recommendations(0, { ...r, change: undefined, quantity: amount })
+      ).find((p) => p.need.id === r.id)?.shortage ?? 0;
+    additionalShortage = Math.max(
+      0,
+      (await estimate(quantity)) - (await estimate(r.quantity)),
+    );
+  }
+  let excess = release;
+  const affected = reservations.flatMap((a) => {
+    const quantity = Math.min(excess, a.quantity);
+    excess -= quantity;
+    return quantity ? [{ id: a.id, quantity, deliveryId: a.deliveryId }] : [];
+  });
+  return {
+    quantity,
+    release,
+    reservations,
+    approval,
+    additionalShortage,
+    affected,
+  };
 }
 export async function requests(
   op: Operation,
@@ -76,6 +128,7 @@ export async function requests(
   if (action === "approve" || action === "reject") {
     op.require(coord);
     requireState(r, "PENDING");
+    requireVersion(r, body);
     if (action === "approve") await op.active("shelters", r.shelterId);
     r.status = action === "approve" ? "OPEN" : "REJECTED";
     op.event(
@@ -101,28 +154,27 @@ export async function requests(
     op.require("Shelter");
     allowed(op.user.shelterId === r.shelterId);
     check(!r.change, "A change is pending.");
-    const input = change
-      .extend({ version: z.number().int().optional() })
-      .parse(body);
+    requireVersion(r, body);
+    const input = parseChange(r, body);
     check(
-      !input.version || input.version === r.version,
-      "Request changed. Preview the change again.",
-    );
-    check(
-      action === "cancel"
-        ? input.quantity === 0
-        : input.quantity > 0 && input.quantity !== r.quantity,
+      action === "cancel" ? input.quantity === 0 : input.quantity > 0,
       "Enter a different quantity.",
       400,
     );
+    if (input.quantity > r.quantity) await op.active("shelters", r.shelterId!);
     const before = r.quantity;
     const effects = await preview(r, input.quantity);
-    r.change = input;
-    if (!effects.release) applyChange(r);
+    r.change = {
+      quantity: input.quantity,
+      reason: input.reason,
+      additionalShortage: effects.additionalShortage,
+      affected: effects.affected,
+    };
+    if (!effects.approval) applyChange(r);
     op.event(
       "requests",
       r,
-      (effects.release ? "Change pending · " : "Changed · ") +
+      (effects.approval ? "Change pending · " : "Changed · ") +
         before +
         " → " +
         input.quantity +
@@ -134,8 +186,10 @@ export async function requests(
   } else if (action === "accept-change" || action === "decline-change") {
     op.require(coord);
     check(r.change, "No pending change.");
+    requireVersion(r, body);
     const { quantity, reason } = r.change;
     if (action === "accept-change") {
+      if (quantity > r.quantity) await op.active("shelters", r.shelterId);
       const result = await preview(r, quantity);
       let excess = result.release;
       for (const a of result.reservations) {
@@ -149,7 +203,11 @@ export async function requests(
     op.event(
       "requests",
       r,
-      action + " · " + quantity + " requested · " + reason,
+      (action === "accept-change" ? "Change approved" : "Change rejected") +
+        " · " +
+        quantity +
+        " requested · " +
+        reason,
       coord,
       r.shelterId,
     );
@@ -219,7 +277,7 @@ export async function allocations(
   if (action === "release") {
     const a = await must("allocations", key);
     const r = await must("requests", a.requestId);
-    check(!r.change, "Review pending change first.");
+    check(!reducing(r), "Review pending reduction first.");
     await release(
       op,
       r,
@@ -234,7 +292,13 @@ export async function allocations(
   const token = z.object({ token: text }).parse(body).token;
   if (action === "reconsider") {
     const r = await must("requests", key);
-    check(r.declined === token && activeNeed(r), "Proposal has changed.");
+    const current = (await recommendations(rev.number)).find(
+      (p) => p.need.id === key,
+    );
+    check(
+      current?.declined && current.token === token,
+      "Proposal has changed. Refresh and retry.",
+    );
     delete r.declined;
     op.tx.put("requests", r);
     op.event("requests", r, "Restored to allocation plan", coord);
@@ -252,19 +316,17 @@ export async function allocations(
   } = match(await recommendations(rev.number), token);
   check(r.id === key);
   if (action === "reject") {
-    const next = (await recommendations(rev.number + 1)).find(
-      (p) => p.need.id === key,
-    );
-    check(next, "Plan changed. Refresh and retry.");
-    r.declined = next.token;
+    r.declined = "rejected";
     op.event("requests", r, "Proposal declined", coord);
   } else {
     const existing = (await list("allocations")).filter(
       (a) => a.requestId === key && a.status === "RESERVED",
     );
     check(
-      sources.length + existing.length <= 10,
-      "Limit of 10 simultaneous reservations per request.",
+      sources.length + existing.length <= reservationLimit,
+      "Limit of " +
+        reservationLimit +
+        " simultaneous reservations per request.",
       400,
     );
     await op.active("shelters", r.shelterId);

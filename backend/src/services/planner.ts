@@ -1,5 +1,8 @@
 import {
   activeNeed,
+  reservationLimit,
+  reducing,
+  type Allocation,
   priorities,
   unallocated,
   type Need,
@@ -32,13 +35,14 @@ export function plan(
   points: Place[],
   shelters: Place[],
   revision: number,
+  allocations: Allocation[] = [],
 ): Proposal[] {
   const stock = inventory.map((s) => ({ ...s }));
   const queue = needs
     .filter(
       (n) =>
         activeNeed(n) &&
-        !n.change &&
+        !reducing(n) &&
         unallocated(n) > 0 &&
         shelters.some((s) => s.id === n.shelterId && s.active),
     )
@@ -70,11 +74,23 @@ export function plan(
         b.s.available - a.s.available ||
         a.s.id.localeCompare(b.s.id),
     );
-    let shortage = unallocated(need);
+    const slots = Math.max(
+      0,
+      reservationLimit -
+        allocations.filter(
+          (a) => a.requestId === need.id && a.status === "RESERVED",
+        ).length,
+    );
+    const declined = !!need.declined;
+    let remaining = unallocated(need);
+    const shortage = Math.max(
+      0,
+      remaining - candidates.reduce((sum, c) => sum + c.s.available, 0),
+    );
     const sources: Proposal["sources"] = [];
     for (const { s, km } of candidates) {
-      if (!shortage) break;
-      const quantity = Math.min(shortage, s.available);
+      if (!remaining || sources.length === slots || declined) break;
+      const quantity = Math.min(remaining, s.available);
       const reason =
         (proximity
           ? km!.toFixed(1) + " km straight-line"
@@ -84,15 +100,22 @@ export function plan(
         " available";
       sources.push({ stockId: s.id, pointId: s.pointId, quantity, reason });
       s.available -= quantity;
-      shortage -= quantity;
+      remaining -= quantity;
     }
-    const token = sha(JSON.stringify([revision, need.id, sources, shortage]));
-    const declined = need.declined === token;
-    if (declined)
-      for (const source of sources)
-        stock.find((s) => s.id === source.stockId)!.available +=
-          source.quantity;
-    return { need, sources, shortage, token, declined };
+    const deferred = declined ? 0 : remaining - shortage;
+    const token = sha(
+      JSON.stringify([
+        revision,
+        need.id,
+        need.version,
+        sources,
+        shortage,
+        deferred,
+        slots,
+        declined,
+      ]),
+    );
+    return { need, sources, shortage, deferred, slots, token, declined };
   });
 }
 export async function recommendations(rev: number, pending?: Need) {
@@ -101,10 +124,11 @@ export async function recommendations(rev: number, pending?: Need) {
     list("inventory"),
     list("collection-points"),
     list("shelters"),
+    list("allocations"),
   ]);
   if (pending)
     data[0] = data[0].map((r) => (r.id === pending.id ? pending : r));
-  return plan(...data, rev);
+  return plan(data[0], data[1], data[2], data[3], rev, data[4]);
 }
 export function match(proposals: Proposal[], token: string) {
   const proposal = proposals.find((p) => p.token === token);

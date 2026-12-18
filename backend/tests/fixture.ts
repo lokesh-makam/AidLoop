@@ -2,6 +2,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { DeleteTableCommand } from "@aws-sdk/client-dynamodb";
 import { once } from "node:events";
 export const secret = () => randomBytes(20).toString("hex");
+// Avoid straddling a real fixed-window rate limit during a burst of test requests.
+export async function allowRateWindow(seconds: number) {
+  const width = seconds * 1000;
+  const remaining = width - (Date.now() % width);
+  if (remaining < 5000)
+    await new Promise((resolve) => setTimeout(resolve, remaining + 50));
+}
 export async function fixture() {
   process.env.TABLE_NAME = "Test_" + secret();
   process.env.OTP_KEY = secret() + secret();

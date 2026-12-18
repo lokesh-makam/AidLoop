@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import {
   unallocated,
+  receiptLimit,
   activeNeed,
   type Pickup,
   type Delivery,
@@ -27,6 +28,11 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
   const mine = user.id === t.volunteerId;
   return (
     <>
+      {admin && pickup && t.status === "OPEN" && (
+        <button onClick={() => open("Edit donation", <PickupForm edit={t} />)}>
+          Edit donation
+        </button>
+      )}
       {t.status === "OPEN" &&
         volunteer &&
         button(pickup ? "Claim pickup" : "Claim delivery", "claim")}
@@ -90,7 +96,8 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
                   build={(v) => ({ received: Number(v.received) })}
                 >
                   <p>
-                    Expected {item(t)}. Enter the total received so far. A lower
+                    Expected {item(t)}. Maximum cumulative receipt now{" "}
+                    {receiptLimit(t)}. Enter the total received so far. A lower
                     count opens a discrepancy after confirmation.
                   </p>
                   <Field
@@ -98,7 +105,7 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
                     title="Received quantity"
                     type="number"
                     min={t.received}
-                    max={t.quantity}
+                    max={receiptLimit(t)}
                   />
                 </Form>,
               )
@@ -191,8 +198,10 @@ export function RequestActions({ r }: { r: Need }) {
           onClick={() =>
             send(
               path + "accept-change",
-              {},
-              "Apply change and release excess reservations? Affected deliveries will be cancelled.",
+              { version: r.version },
+              r.change!.quantity > r.quantity
+                ? "Approve the additional requirement?"
+                : "Apply change and release excess reservations? Affected deliveries will be cancelled.",
             )
           }
         >
@@ -200,7 +209,13 @@ export function RequestActions({ r }: { r: Need }) {
         </button>
         <button
           disabled={busy}
-          onClick={() => send(path + "decline-change", {}, "Decline change?")}
+          onClick={() =>
+            send(
+              path + "decline-change",
+              { version: r.version },
+              "Decline change?",
+            )
+          }
         >
           Decline
         </button>
@@ -211,13 +226,15 @@ export function RequestActions({ r }: { r: Need }) {
       <button
         disabled={busy}
         className="primary"
-        onClick={() => send(path + "approve")}
+        onClick={() => send(path + "approve", { version: r.version })}
       >
         Approve request
       </button>
       <button
         disabled={busy}
-        onClick={() => send(path + "reject", {}, "Reject this request?")}
+        onClick={() =>
+          send(path + "reject", { version: r.version }, "Reject this request?")
+        }
       >
         Reject
       </button>

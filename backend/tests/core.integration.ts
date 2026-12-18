@@ -6,10 +6,13 @@ test("real relief lifecycle and contention", async (t) => {
   const f = await fixture();
   t.after(f.close);
   const admin = f.admin;
+  const version = async (path: string) => ({
+    version: (await admin(path)).version,
+  });
   const place = {
     name: "Test center",
     address: "Test street",
-    contact: "Desk",
+    contact: "desk@example.org",
     city: "Town",
     contactPerson: "Manager",
     active: true,
@@ -45,7 +48,7 @@ test("real relief lifecycle and contention", async (t) => {
   const due = new Date(Date.now() + 3600000).toISOString();
   const offer = {
     donor: "Test donor",
-    contact: "Test",
+    contact: "donor@example.org",
     address: "Street",
     pickupAt: due,
     items: [item],
@@ -98,7 +101,7 @@ test("real relief lifecycle and contention", async (t) => {
     (await s("requests", { ...item, quantity: 15, priority: "High", due })).id;
   await s2(req, undefined, 404);
   await s2(req + "/cancel", { quantity: 0, reason: "Wrong shelter" }, 403);
-  await admin(req + "/approve", {});
+  await admin(req + "/approve", await version(req));
   const recommend = async (): Promise<Proposal> =>
     (await admin("allocations/recommend"))[0];
   const first = await recommend();
@@ -133,8 +136,8 @@ test("real relief lifecycle and contention", async (t) => {
   await admin(approve, { token: (await recommend()).token });
   const change = { quantity: 8, reason: "Fewer residents" };
   assert.equal((await s(req + "/preview", change)).release, 4);
-  await s(req + "/change", change);
-  await admin(req + "/accept-change", {});
+  await s(req + "/change", { ...change, ...(await version(req)) });
+  await admin(req + "/accept-change", await version(req));
   assert.equal((await stock()).reserved, 8);
   assert.equal((await stock()).available, 4);
   assert.equal((await admin(req)).committed, 8);
@@ -167,7 +170,11 @@ test("real relief lifecycle and contention", async (t) => {
     "OTP expiry, limited attempts, single use and return quarantine",
     async () => {
       const d = await createDelivery();
-      await s(req + "/change", { quantity: 4, reason: "Too late" }, 409);
+      await s(
+        req + "/change",
+        { ...(await version(req)), quantity: 4, reason: "Too late" },
+        409,
+      );
       const { Tx, must } = await import("../src/repositories/store");
       const issue = () => s(d + "/generate-code", { received: 5 });
       const expired = await issue();
@@ -210,6 +217,12 @@ test("real relief lifecycle and contention", async (t) => {
     ]);
     assert.equal(attempts.filter((x) => x.status === "fulfilled").length, 1);
     assert.equal((await admin(req)).status, "FULFILLED");
+    await s(
+      req + "/change",
+      { ...(await version(req)), quantity: 9, reason: "Already complete" },
+      409,
+    );
+    await v(d + "/confirm", { code }, 409);
     const final = await stock();
     assert.deepEqual(
       [final.available, final.delivered, final.reserved, final.inTransit],
@@ -231,14 +244,22 @@ test("real relief lifecycle and contention", async (t) => {
         ).length,
         2,
       );
-      await admin("requests/" + id + "/approve", {});
+      await admin("requests/" + id + "/approve", { version: 1 });
       const path = "allocations/" + id;
       await admin(path + "/reject", { token: (await recommend()).token });
       assert.ok((await recommend()).declined);
       await s("requests/" + id + "/change", {
+        ...(await version("requests/" + id)),
         quantity: 2,
         reason: "Increased need",
       });
+      assert.equal((await s("requests/" + id)).quantity, 1);
+      await admin(
+        "requests/" + id + "/accept-change",
+        await version("requests/" + id),
+      );
+      assert.ok((await recommend()).declined);
+      await admin(path + "/reconsider", { token: (await recommend()).token });
       await admin(path + "/approve", { token: (await recommend()).token });
       const allocation = (await admin("allocations")).items.find(
         (a: { requestId: string }) => a.requestId === id,
@@ -248,14 +269,18 @@ test("real relief lifecycle and contention", async (t) => {
         (await admin("deliveries", { allocationId: allocation.id })).id;
       await v(d + "/claim", {});
       await s("requests/" + id + "/cancel", {
+        ...(await version("requests/" + id)),
         quantity: 0,
         reason: "Cancelled",
       });
-      await admin("requests/" + id + "/accept-change", {});
+      await admin(
+        "requests/" + id + "/accept-change",
+        await version("requests/" + id),
+      );
       assert.equal((await admin(d)).status, "CANCELLED");
       assert.equal((await stock()).available, 1);
       const another = await s2("requests", lines[0]);
-      await admin("requests/" + another.id + "/approve", {});
+      await admin("requests/" + another.id + "/approve", { version: 1 });
       await admin("allocations/" + another.id + "/approve", {
         token: (await recommend()).token,
       });
@@ -307,7 +332,7 @@ test("real relief lifecycle and contention", async (t) => {
           priority: "High",
           due,
         });
-        await admin("requests/" + created.id + "/approve", {});
+        await admin("requests/" + created.id + "/approve", { version: 1 });
         await admin("allocations/" + created.id + "/approve", {
           token: (await recommend()).token,
         });
@@ -324,7 +349,25 @@ test("real relief lifecycle and contention", async (t) => {
         await w(d + "/claim", {});
         await w(d + "/collect", {});
         await reminders(Date.now() + 8 * 86400000);
+        await reminders(Date.now() + 8 * 86400000);
         assert.equal((await admin(d)).status, "COLLECTED");
+        const { list } = await import("../src/repositories/store");
+        const notices = await list(
+          "notifications",
+          "groupKey",
+          d.split("/")[1],
+        );
+        const overdue = notices.filter((n) => n.message === "Overdue delivery");
+        assert.deepEqual(
+          overdue.map((n) => n.audience).sort(),
+          ["Coordinator", wid, shelterId].sort(),
+        );
+        assert.equal(
+          notices.filter(
+            (n) => n.message === "Assignment expired" && n.audience === vid,
+          ).length,
+          1,
+        );
         await w(d + "/dispatch", {});
         await w(d + "/request-confirmation", {});
         const { code } = await s(d + "/generate-code", { received: 0 });
@@ -340,12 +383,13 @@ test("real relief lifecycle and contention", async (t) => {
         assert.equal((await stock()).inTransit, 0);
         assert.equal((await admin("requests/" + created.id)).committed, 0);
         await s("requests/" + created.id + "/cancel", {
+          ...(await version("requests/" + created.id)),
           quantity: 0,
           reason: "Need ended",
         });
       },
     );
   }
-  await admin("users/" + vid, { active: false });
+  await admin("users/" + vid, { version: 1, active: false });
   await v("auth/me", undefined, 401);
 });

@@ -19,7 +19,11 @@
     "test:integration": "node --env-file-if-exists=.env --import tsx --test --test-concurrency=1 backend/tests/*.integration.ts",
     "test:e2e": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts",
     "lint": "eslint .",
-    "format": "prettier --write backend/src backend/tests shared frontend/src e2e scripts"
+    "format": "prettier --write backend/src backend/tests shared frontend/src e2e scripts",
+    "test:sam": "node --env-file-if-exists=.env --import tsx scripts/sam-test.ts",
+    "test:scale": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts scale",
+    "test:ui": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts ui && node --env-file-if-exists=.env --import tsx scripts/e2e.ts review",
+    "test:restart": "node --import tsx scripts/restart.ts"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

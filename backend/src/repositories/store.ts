@@ -14,6 +14,8 @@ import type { Row, Records, User } from "../../../shared/model";
 export type Member = User & { hash?: string; epoch: number };
 export type Challenge = Row & {
   digest: string;
+  issuer?: string;
+  issuerEpoch?: number;
   expires: number;
   attempts: number;
   received: number;
@@ -23,7 +25,7 @@ type Tables = Omit<Records, "users"> & {
   sessions: Row & { userId: string; epoch: number; expires: number };
   emails: Row & { userId: string };
   otp: Challenge;
-  keys: Row;
+  keys: Row & { fingerprint?: string; invalidConfirmation?: boolean };
   reads: Row & { audience?: string };
   meta: Row & { number: number };
 };
@@ -119,6 +121,10 @@ function indexes(kind: Kind, r: Row) {
 }
 export class Tx {
   private ops = new Map<string, Write>();
+  private operation?: Tables["keys"];
+  bindOperation(key: Tables["keys"]) {
+    this.operation = key;
+  }
   private condition(r: Row) {
     return r.version
       ? {
@@ -161,7 +167,16 @@ export class Tx {
       Delete: { TableName, Key: { kind, id: r.id }, ...this.condition(r) },
     });
   }
-  async commit() {
+  async commit(outcome?: "invalidConfirmation") {
+    if (this.operation)
+      this.put(
+        "keys",
+        {
+          ...this.operation,
+          invalidConfirmation: outcome === "invalidConfirmation",
+        },
+        Math.floor(Date.now() / 1000) + 86400,
+      );
     check(
       this.ops.size <= 100,
       "Operation exceeds 100 database changes. Reduce the batch size.",

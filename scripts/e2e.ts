@@ -3,7 +3,15 @@ import { chromium } from "@playwright/test";
 import { createServer } from "vite";
 import { existsSync } from "node:fs";
 import { workflow } from "../e2e/workflow";
-process.env.WEB_PORT = "15173";
+const mode = process.argv[2];
+process.env.WEB_PORT =
+  mode === "review"
+    ? "15177"
+    : mode === "scale"
+      ? "15174"
+      : mode === "ui"
+        ? "15175"
+        : "15173";
 const f = await fixture();
 try {
   process.env.PORT = new URL(f.url).port;
@@ -19,7 +27,12 @@ try {
         : undefined,
     });
     try {
-      await workflow(browser, f.password);
+      if (mode === "scale")
+        await (await import("../e2e/scale")).scale(browser, f);
+      else if (mode === "review")
+        await (await import("../e2e/review")).review(browser, f);
+      else if (mode === "ui") await (await import("../e2e/ui")).ui(browser, f);
+      else await workflow(browser, f.password);
     } finally {
       await browser.close();
     }

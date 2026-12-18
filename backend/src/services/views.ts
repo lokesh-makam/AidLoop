@@ -5,6 +5,9 @@ import {
   type Notice,
   type Pickup,
   finished,
+  reducing,
+  type Delivery,
+  type Place,
 } from "../../../shared/model";
 import { get, list, must, row, type Tx } from "../repositories/store";
 import { publicUser } from "../auth/password";
@@ -24,6 +27,7 @@ export async function notifications(user: User) {
   );
   return notices.map((n) => ({
     ...n,
+    message: user.role === "Volunteer" ? safeEvent(n.message) : n.message,
     read:
       !!(marker && marker.createdAt >= n.createdAt) ||
       read.has(user.id + "/" + n.id),
@@ -58,9 +62,88 @@ export const resources = [
   "audit",
   "notifications",
 ] as const;
+function safeEvent(action: string) {
+  return action.startsWith("Inspection adjusted")
+    ? "Inspection adjusted"
+    : action.startsWith("Custody transferred")
+      ? "Custody transferred"
+      : action.startsWith("Discrepancy ·")
+        ? "Discrepancy updated"
+        : action;
+}
+function privateAccess(u: User, t: Pickup | Delivery) {
+  return (
+    t.volunteerId === u.id &&
+    !finished(t) &&
+    (t.status !== "CLAIMED" || Number(t.expires) > Date.now())
+  );
+}
+function publicPlace(p: Place): Place {
+  return {
+    id: p.id,
+    name: p.name,
+    city: p.city,
+    active: p.active,
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    version: p.version,
+    address: "",
+    contact: "",
+    contactPerson: "",
+  };
+}
+async function volunteerWork(user: User) {
+  const [points, locations, deliveries, pickups] = await Promise.all([
+    list("collection-points"),
+    list("shelters"),
+    list("deliveries"),
+    list("pickups"),
+  ]);
+  const sources = new Set(points.filter((p) => p.active).map((p) => p.id));
+  const destinations = new Set(
+    locations.filter((p) => p.active).map((p) => p.id),
+  );
+  const pending = new Set(
+    deliveries.some((d) => d.status === "OPEN")
+      ? (await list("requests")).filter(reducing).map((r) => r.id)
+      : [],
+  );
+  const visible = deliveries.filter(
+    (d) =>
+      d.volunteerId === user.id ||
+      (d.status === "OPEN" &&
+        sources.has(d.pointId) &&
+        destinations.has(d.shelterId) &&
+        !pending.has(d.requestId)),
+  );
+  const relevant = new Set(visible.map((d) => d.shelterId));
+  const active = visible.filter((d) => privateAccess(user, d));
+  const receiving = pickups.some(
+    (p) => privateAccess(user, p) && p.status === "CLAIMED",
+  );
+  const assigned = new Set(active.map((d) => d.shelterId));
+  const shelters = locations
+    .filter((p) => relevant.has(p.id))
+    .map((p) => (assigned.has(p.id) ? p : publicPlace(p)));
+  return {
+    deliveries: visible.map((d) =>
+      privateAccess(user, d)
+        ? d
+        : { ...d, notes: undefined, followup: undefined },
+    ),
+    shelters,
+    pickups,
+    "collection-points": points.map((p) =>
+      (receiving && p.active) || active.some((d) => d.pointId === p.id)
+        ? p
+        : publicPlace(p),
+    ),
+  };
+}
 export async function view(
   user: User,
   k: Resource,
+  work?: Awaited<ReturnType<typeof volunteerWork>>,
 ): Promise<Records[Resource][]> {
   const admin = user.role === "Coordinator";
   const volunteer = user.role === "Volunteer";
@@ -73,17 +156,19 @@ export async function view(
   if (admin) return list(k);
   switch (k) {
     case "audit":
-      return (await list(k)).filter((e) =>
-        shelter
-          ? e.shelterId === shelter
-          : e.actor === user.id || e.volunteerId === user.id,
-      );
+      return (await list(k))
+        .filter((e) =>
+          shelter
+            ? e.shelterId === shelter
+            : e.actor === user.id || e.volunteerId === user.id,
+        )
+        .map((e) => (volunteer ? { ...e, action: safeEvent(e.action) } : e));
     case "pickups":
       allowed(volunteer);
-      return (await list(k))
+      return (work?.pickups ?? (await list(k)))
         .filter((p) => p.status === "OPEN" || p.volunteerId === user.id)
         .map((p): Pickup => {
-          if (p.volunteerId === user.id) return p;
+          if (privateAccess(user, p)) return p;
           return {
             id: p.id,
             createdAt: p.createdAt,
@@ -92,7 +177,15 @@ export async function view(
             items: p.items,
             status: p.status,
             pickupAt: p.pickupAt,
-            notes: "",
+            area: p.area,
+            city: p.city,
+            volunteerId: p.volunteerId,
+            claimedAt: p.claimedAt,
+            expires: p.expires,
+            lines:
+              p.status === "COMPLETED"
+                ? p.lines?.map((l) => ({ ...l, notes: "" }))
+                : undefined,
           };
         });
     case "requests":
@@ -103,38 +196,19 @@ export async function view(
         await list(k, k === "allocations" ? "groupKey" : "owner", shelter)
       ).filter((r) => r.shelterId === shelter);
     case "deliveries":
-      return (
-        shelter ? await list(k, "groupKey", shelter) : await list(k)
-      ).filter((d) =>
-        shelter
-          ? d.shelterId === shelter
-          : d.status === "OPEN" || d.volunteerId === user.id,
+      if (volunteer) return (work ?? (await volunteerWork(user))).deliveries;
+      allowed(shelter);
+      return (await list(k, "groupKey", shelter)).filter(
+        (d) => d.shelterId === shelter,
       );
     case "shelters": {
       if (shelter) return [await must(k, shelter)];
-      const deliveries = (await list("deliveries")).filter(
-        (d) => d.volunteerId === user.id || d.status === "OPEN",
-      );
-      return (await list(k))
-        .filter((p) => deliveries.some((d) => d.shelterId === p.id))
-        .map((p) =>
-          deliveries.some(
-            (d) =>
-              d.shelterId === p.id && d.volunteerId === user.id && !finished(d),
-          )
-            ? p
-            : {
-                ...p,
-                contact: "",
-                contactPerson: "",
-                address: "",
-                latitude: undefined,
-                longitude: undefined,
-              },
-        );
+      allowed(volunteer);
+      return (work ?? (await volunteerWork(user))).shelters;
     }
     case "collection-points": {
-      if (volunteer) return list(k);
+      if (volunteer)
+        return (work ?? (await volunteerWork(user)))["collection-points"];
       const ids = new Set(
         (await list("allocations"))
           .filter((a) => a.shelterId === shelter)
@@ -148,6 +222,8 @@ export async function view(
   }
 }
 export async function snapshot(user: User) {
+  const work =
+    user.role === "Volunteer" ? await volunteerWork(user) : undefined;
   const data = await Promise.all(
     resources.map(async (k) => {
       const restricted =
@@ -156,7 +232,10 @@ export async function snapshot(user: User) {
           (user.role === "Volunteer"
             ? ["requests", "allocations", "discrepancies"].includes(k)
             : k === "pickups"));
-      const records = restricted ? [] : await view(user, k);
+      const records =
+        restricted || k === "movements" || k === "audit"
+          ? []
+          : await view(user, k, work);
       return [
         k,
         records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),

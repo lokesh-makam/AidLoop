@@ -1,11 +1,16 @@
 import { deliveries, resolve } from "../services/deliveries";
 import { mark } from "../services/views";
 import type { Express } from "express";
-import { transaction, role } from "../auth/http";
+import { transaction, role, replay } from "../auth/http";
 import { Problem } from "../errors";
 import { directory, pickups, inventory } from "../services/collection";
 import { Operation, revision } from "../services/operations";
-import { allocations, requests, preview, change } from "../services/requests";
+import {
+  allocations,
+  requests,
+  preview,
+  parseChange,
+} from "../services/requests";
 import { recommendations } from "../services/planner";
 import { must } from "../repositories/store";
 import { allowed } from "../errors";
@@ -20,17 +25,17 @@ export function mountOperations(app: Express) {
     allowed(
       req.member.role === "Coordinator" || req.member.shelterId === r.shelterId,
     );
-    const { release, quantity, reservations } = await preview(
-      r,
-      change.parse(req.body).quantity,
-    );
-    let remaining = release,
-      deliveries = 0;
-    for (const a of reservations) {
-      if (remaining > 0 && a.deliveryId) deliveries++;
-      remaining -= a.quantity;
-    }
-    res.json({ release, quantity, deliveries, version: r.version });
+    const { release, quantity, affected, approval, additionalShortage } =
+      await preview(r, parseChange(r, req.body).quantity);
+    res.json({
+      release,
+      quantity,
+      affected,
+      approval,
+      additionalShortage,
+      deliveries: affected.filter((a) => a.deliveryId).length,
+      version: r.version,
+    });
   });
   app.post("/api/:resource{/:id}{/:action}", async (req, res) => {
     const { resource, id, action } = req.params;
@@ -49,6 +54,7 @@ export function mountOperations(app: Express) {
     )
       throw new Problem(400, "Missing record identifier.");
     if (id && id.length > 160) throw new Problem(400, "Invalid identifier.");
+    if (await replay(req, res)) return;
     const op = new Operation(transaction(req), req.member);
     let result: unknown;
     switch (resource) {
@@ -83,7 +89,13 @@ export function mountOperations(app: Express) {
       default:
         throw new Problem(404, "Unknown endpoint.");
     }
-    await op.tx.commit();
+    try {
+      await op.tx.commit();
+    } catch (e) {
+      if (e instanceof Problem && e.status === 409 && (await replay(req, res)))
+        return;
+      throw e;
+    }
     res
       .status(id ? 200 : 201)
       .json(typeof result === "string" ? { id: result } : result);

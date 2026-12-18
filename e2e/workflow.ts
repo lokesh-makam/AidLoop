@@ -1,7 +1,10 @@
 import { expect, type Browser, type Page } from "@playwright/test";
 import { secret } from "../backend/tests/fixture";
-export async function workflow(browser: Browser, password: string) {
-  const url = "http://127.0.0.1:15173";
+export async function workflow(
+  browser: Browser,
+  password: string,
+  url = "http://127.0.0.1:15173",
+) {
   const errors: string[] = [];
   const pages: Page[] = [];
   const go = async (p: Page, path: string) => {
@@ -72,7 +75,7 @@ export async function workflow(browser: Browser, password: string) {
         name: point ? "Depot" : "Haven",
         city: "Town",
         address: "Test lane",
-        contact: "Desk",
+        contact: "desk@example.org",
         contactPerson: "Manager",
         ...(point ? { postalCode: "12345", hours: "Daytime" } : {}),
       }))
@@ -94,14 +97,18 @@ export async function workflow(browser: Browser, password: string) {
     const v = await signIn("porter", key, true),
       w = await signIn("helper", key),
       s = await signIn("receiver", key, true);
-    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 16);
+    const scheduled = new Date(Date.now() + 48 * 3600000)
+      .toISOString()
+      .slice(0, 16);
     async function offer() {
       await go(a, "pickups");
       await click(a, "New donation");
       await fill(a, "Donor name", "Test donation");
-      await fill(a, "Phone", "Desk");
+      await fill(a, "Phone", "desk@example.org");
+      await fill(a, "Public area", "Station");
+      await fill(a, "Public city", "Town");
       await fill(a, "Pickup address", "Town");
-      await fill(a, "Preferred pickup", tomorrow);
+      await fill(a, "Preferred pickup", scheduled);
       await fill(a, "Quantity", "12");
       await save(a, "Register donation");
     }
@@ -126,7 +133,7 @@ export async function workflow(browser: Browser, password: string) {
       await go(s, "requests");
       await click(s, "New request");
       await fill(s, "Quantity", qty);
-      await fill(s, "Required by", tomorrow);
+      await fill(s, "Required by", scheduled);
       await save(s, "Submit request");
       await first(a, "requests");
       await save(a, "Approve request");

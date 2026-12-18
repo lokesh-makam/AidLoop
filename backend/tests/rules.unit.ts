@@ -170,3 +170,79 @@ test("OTP binding, expiry and attempt limits", () => {
   ])
     assert.ok(!valid({ ...c, ...change }, "012345"));
 });
+
+import {
+  outstanding,
+  pendingDemand,
+  reservationLimit,
+  type Allocation,
+} from "../../shared/model";
+for (const count of [0, 1, 9, 10, 11, 18])
+  test("executable plan with " + count + " locations", () => {
+    const depots = Array.from({ length: count }, (_, i) => ({
+      ...place,
+      id: "hub" + i,
+      longitude: i,
+    }));
+    const goods = depots.map((p) => ({
+      ...stock,
+      id: p.id,
+      pointId: p.id,
+      available: 1,
+    }));
+    const high = {
+      ...need,
+      priority: "Critical" as const,
+      quantity: 14,
+      delivered: 0,
+      committed: 0,
+    };
+    const low = { ...high, id: "low", priority: "Normal" as const };
+    for (const used of [0, 1, 9, 10]) {
+      const held = Array.from(
+        { length: used },
+        () => ({ requestId: high.id, status: "RESERVED" }) as Allocation,
+      );
+      const [a, b] = plan(
+        [{ ...high, committed: used }, low],
+        goods,
+        depots,
+        [place],
+        1,
+        held,
+      );
+      const executable = Math.min(count, reservationLimit - used);
+      assert.equal(a.sources.length, executable);
+      assert.equal(a.shortage, Math.max(0, 14 - used - count));
+      assert.equal(a.deferred, 14 - used - a.shortage - executable);
+      assert.equal(b.sources.length, Math.min(10, count - executable));
+    }
+  });
+test("pending, active and historical demand", () => {
+  for (const status of [
+    "CANCELLED",
+    "FULFILLED",
+    "REJECTED",
+    "PENDING",
+    "OPEN",
+    "PARTIALLY_ALLOCATED",
+    "ALLOCATED",
+    "PARTIALLY_DELIVERED",
+  ] as const) {
+    const r = { ...need, status };
+    const live = [
+      "OPEN",
+      "PARTIALLY_ALLOCATED",
+      "ALLOCATED",
+      "PARTIALLY_DELIVERED",
+    ].includes(status);
+    assert.deepEqual(
+      [outstanding(r), unallocated(r), pendingDemand(r)],
+      [live ? 7 : 0, live ? 6 : 0, status === "PENDING" ? 9 : 0],
+    );
+  }
+  assert.equal(
+    pendingDemand({ ...need, change: { quantity: 15, reason: "growth" } }),
+    6,
+  );
+});

@@ -2,7 +2,13 @@ import type { Express } from "express";
 import { list } from "../repositories/store";
 import { role } from "../auth/http";
 import { z } from "zod";
-import { bins, unallocated } from "../../../shared/model";
+import {
+  bins,
+  categories,
+  unallocated,
+  outstanding,
+  pendingDemand,
+} from "../../../shared/model";
 function cell(value: unknown) {
   const str = String(value ?? "");
   return (
@@ -18,6 +24,7 @@ export function reports(app: Express) {
     const key = z
       .enum(["inventory", "requests", "deliveries"])
       .parse(req.params.name);
+    const category = z.enum(categories).optional().parse(req.query.category);
     const fields = [
       "id",
       "category",
@@ -33,6 +40,7 @@ export function reports(app: Express) {
               "due",
               "committed",
               "delivered",
+              "pendingApproval",
               "outstanding",
               "unallocated",
               "status",
@@ -51,15 +59,18 @@ export function reports(app: Express) {
       "createdAt",
       "updatedAt",
     ];
-    const data = (await list(key)).map((r): Record<string, unknown> =>
-      "committed" in r
-        ? {
-            ...r,
-            outstanding: r.quantity - r.delivered,
-            unallocated: unallocated(r),
-          }
-        : r,
-    );
+    const data = (await list(key))
+      .filter((r) => !category || r.category === category)
+      .map((r): Record<string, unknown> =>
+        "committed" in r
+          ? {
+              ...r,
+              outstanding: outstanding(r),
+              pendingApproval: pendingDemand(r),
+              unallocated: unallocated(r),
+            }
+          : r,
+      );
     res
       .attachment(key + ".csv")
       .type("text/csv")

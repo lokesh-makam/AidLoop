@@ -13,6 +13,15 @@ import {
 import { config } from "../config";
 import { check, allowed, Problem } from "../errors";
 import { Tx, get, must, row, sha, now } from "../repositories/store";
+export function requireVersion(record: Row, body: unknown) {
+  check(
+    body &&
+      typeof body === "object" &&
+      "version" in body &&
+      body.version === record.version,
+    "Record changed. Refresh to see the latest version before saving.",
+  );
+}
 export const coord = "Coordinator";
 export const stockId = (pointId: string, i: Omit<Item, "quantity">) =>
   sha(JSON.stringify([pointId, i.category, i.supply, i.size]));

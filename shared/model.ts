@@ -14,7 +14,17 @@ export const text = z.string().trim().min(1).max(160);
 export const notes = z.string().trim().max(1500).default("");
 export const count = z.number().int().positive().max(1000000);
 export const id = z.string().min(1).max(160);
-export const password = z.string().min(12).max(128);
+export const password = z
+  .string()
+  .min(12)
+  .max(128)
+  .regex(/\S/, "Password cannot be blank.");
+const contact = text.refine(
+  (v) =>
+    z.email().safeParse(v).success ||
+    (/^\+?[\d() .-]+$/.test(v) && /^\d{7,15}$/.test(v.replace(/\D/g, ""))),
+  "Enter an email address or phone number with 7–15 digits.",
+);
 export const login = z.object({
   email: z.email().max(254).toLowerCase(),
   password: z.string().min(1).max(128),
@@ -30,7 +40,7 @@ export const place = z.object({
   address: text,
   city: text,
   contactPerson: text,
-  contact: text,
+  contact,
   active: z.boolean(),
   latitude: z.number().min(-90).max(90).optional(),
   longitude: z.number().min(-180).max(180).optional(),
@@ -54,15 +64,21 @@ export const line = item.safeExtend({
 });
 export const donation = z.object({
   donor: text,
-  contact: text,
+  area: text.optional(),
+  city: text.optional(),
+  contact,
   address: text,
-  pickupAt: z.iso.datetime(),
+  pickupAt: z.iso
+    .datetime()
+    .refine((v) => Date.parse(v) > Date.now(), "Select a future pickup time."),
   items: z.array(item).min(1).max(20),
   notes,
 });
 export const request = item.safeExtend({
   priority: z.enum(priorities),
-  due: z.iso.datetime(),
+  due: z.iso
+    .datetime()
+    .refine((v) => Date.parse(v) > Date.now(), "Select a future deadline."),
   notes,
 });
 export const bins = [
@@ -98,13 +114,24 @@ export type Task = Row & {
   volunteerId?: string;
   claimedAt?: string;
   expires?: number;
-  notes: string;
+  notes?: string;
+};
+export type Inspection = {
+  quantity: number;
+  reason?: string;
+  counts: Record<(typeof conditions)[number], number>;
 };
 export type Pickup = Task &
-  Partial<Pick<z.infer<typeof donation>, "donor" | "address" | "contact">> & {
+  Partial<
+    Pick<
+      z.infer<typeof donation>,
+      "donor" | "area" | "city" | "address" | "contact"
+    >
+  > & {
     pickupAt: string;
     items: Item[];
     lines?: Line[];
+    inspection?: Inspection[];
     status:
       | "OPEN"
       | "CLAIMED"
@@ -130,7 +157,12 @@ export type Need = Row &
       | "FULFILLED"
       | "CANCELLED"
       | "REJECTED";
-    change?: { quantity: number; reason: string };
+    change?: {
+      quantity: number;
+      reason: string;
+      additionalShortage?: number;
+      affected?: { id: string; deliveryId?: string; quantity: number }[];
+    };
     declined?: string;
   };
 export type Allocation = Row &
@@ -142,6 +174,7 @@ export type Allocation = Row &
     deliveryId?: string;
     status: "RESERVED" | "IN_TRANSIT" | "CLOSED" | "RELEASED";
     delivered: number;
+    writtenOff?: number;
   };
 export type Delivery = Task &
   Item & {
@@ -151,6 +184,8 @@ export type Delivery = Task &
     pointId: string;
     due: string;
     received: number;
+    writtenOff?: number;
+    followup?: { issueId: string; quantity: number };
     status:
       | "OPEN"
       | "CLAIMED"
@@ -168,6 +203,13 @@ export type Discrepancy = Row &
     deliveryId: string;
     shelterId: string;
     status: "PENDING" | "RESOLVED";
+    remaining?: number;
+    history?: {
+      actor: string;
+      at: string;
+      reason: string;
+      quantities: Record<string, number>;
+    }[];
     resolution?: string;
     reason?: string;
   };
@@ -205,6 +247,8 @@ export type Proposal = {
     reason: string;
   }[];
   shortage: number;
+  deferred: number;
+  slots: number;
   token: string;
   declined: boolean;
 };
@@ -225,7 +269,22 @@ export type Records = {
 export type Resource = keyof Records;
 export const label = (i: Pick<Item, "supply" | "category" | "size">) =>
   [i.supply || i.category, i.size].filter(Boolean).join(" · ");
-export const unallocated = (r: Need) => r.quantity - r.delivered - r.committed;
+export const reservationLimit = 10;
+export const pendingDemand = (r: Need) =>
+  r.status === "PENDING"
+    ? r.quantity
+    : Math.max(0, (r.change?.quantity ?? 0) - r.quantity);
+export const outstanding = (r: Need) =>
+  activeNeed(r) ? r.quantity - r.delivered : 0;
+export const unallocated = (r: Need) =>
+  Math.max(0, outstanding(r) - r.committed);
+export const reducing = (r: Need) =>
+  !!r.change && r.change.quantity < r.quantity;
+export const receiptLimit = (d: Delivery) =>
+  d.followup
+    ? d.received + d.followup.quantity
+    : d.quantity - (d.writtenOff ?? 0);
+
 export const activeNeed = (r: Need) =>
   !["FULFILLED", "CANCELLED", "REJECTED", "PENDING"].includes(r.status);
 export const finished = (t: Pickup | Delivery) =>
@@ -233,3 +292,74 @@ export const finished = (t: Pickup | Delivery) =>
     t.status,
   );
 export const ref = (id: string) => id.slice(0, 8).toUpperCase();
+
+export function responsibilities(
+  kind: "users" | "collection-points" | "shelters",
+  id: string,
+  data: Pick<
+    { [K in Resource]: Records[K][] },
+    | "users"
+    | "deliveries"
+    | "pickups"
+    | "requests"
+    | "allocations"
+    | "discrepancies"
+  >,
+) {
+  const user =
+    kind === "users" ? data.users.find((u) => u.id === id) : undefined;
+  const shelter = kind === "shelters" ? id : user?.shelterId;
+  const point = kind === "collection-points" ? id : undefined;
+  const volunteer = user?.role === "Volunteer" ? id : undefined;
+  const tasks = data.deliveries.filter(
+    (d) =>
+      !finished(d) &&
+      ((d.volunteerId === volunteer && !!volunteer) ||
+        d.shelterId === shelter ||
+        d.pointId === point),
+  );
+  const pickups = data.pickups.filter(
+    (p) =>
+      !finished(p) &&
+      (volunteer
+        ? p.volunteerId === volunteer
+        : point && p.lines?.some((l) => l.pointId === point)),
+  );
+  const active = data.allocations.filter((a) =>
+    volunteer
+      ? tasks.some((d) => d.allocationId === a.id)
+      : a.shelterId === shelter || a.pointId === point,
+  );
+  const count = (state: string) =>
+    active
+      .filter((a) => a.status === state)
+      .reduce((n, a) => n + a.quantity - a.delivered - (a.writtenOff ?? 0), 0);
+  const transit = count("IN_TRANSIT");
+  const inspections = pickups.filter((p) =>
+    ["COLLECTED", "INSPECTION_PENDING"].includes(p.status),
+  ).length;
+  const issues = data.discrepancies.filter(
+    (i) => i.status === "PENDING" && tasks.some((d) => d.id === i.deliveryId),
+  ).length;
+  const backup =
+    kind === "users" &&
+    shelter &&
+    data.users.some((u) => u.active && u.id !== id && u.shelterId === shelter);
+  const pending = data.requests.filter(
+    (r) => r.shelterId === shelter && (r.status === "PENDING" || r.change),
+  ).length;
+  const assignments =
+    tasks.filter((d) => d.volunteerId).length + pickups.length;
+  const blocked = volunteer
+    ? tasks.length > 0 || pickups.some((p) => p.status !== "INSPECTION_PENDING")
+    : !backup && (transit > 0 || issues > 0 || inspections > 0);
+  return {
+    pending,
+    assignments,
+    reserved: count("RESERVED"),
+    transit,
+    inspections,
+    issues,
+    blocked,
+  };
+}

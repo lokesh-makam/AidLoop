@@ -1,10 +1,16 @@
-import { useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { type ReactNode } from "react";
+import {
+  Link,
+  useNavigate,
+  useLocation,
+  useSearchParams,
+} from "react-router-dom";
 import { ChevronRight, ChevronLeft, Search, Inbox } from "lucide-react";
 import { ref, type Resource } from "../../shared/model";
 import { useEntries } from "./entries";
 import { date, words } from "./format";
-import { useApp } from "./api";
+import { useApp, api, Failure } from "./api";
+import { useQuery } from "@tanstack/react-query";
 export function Empty({ children }: { children: ReactNode }) {
   return (
     <div className="empty">
@@ -23,43 +29,89 @@ export function Records({
   inspection?: boolean;
 }) {
   const { user, busy, send, data } = useApp();
-  const entries = useEntries(page);
-  const nav = useNavigate();
-  const [q, search] = useState(
-    new URLSearchParams(window.location.search).get("q") ?? "",
+  const nav = useNavigate(),
+    location = useLocation();
+  const [params, setParams] = useSearchParams();
+  function update(key: string, v: string) {
+    setParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (v) next.set(key, v);
+        else next.delete(key);
+        if (key !== "page") next.delete("page");
+        return next;
+      },
+      { replace: true },
+    );
+  }
+  const q = params.get("q") ?? "",
+    filter = inspection ? "INSPECTION_PENDING" : (params.get("filter") ?? ""),
+    sort = params.get("sort") ?? "Newest",
+    tab = params.get("tab") ?? "All";
+  const current = Math.max(1, Math.floor(Number(params.get("page")) || 1));
+  const setCurrent = (n: number) => update("page", n === 1 ? "" : String(n));
+  const history = page === "audit" || page === "movements";
+  const query = new URLSearchParams({
+    page: String(current),
+    limit: "10",
+    q,
+    status: filter,
+    sort,
+  });
+  const path = page + (id ? "/" + encodeURIComponent(id) : "?" + query);
+  const remote = useQuery({
+    queryKey: ["history", user.id, path],
+    enabled: history,
+    placeholderData: (old, previous) =>
+      !id && String(previous?.queryKey[2]).startsWith(page + "?")
+        ? old
+        : undefined,
+    queryFn: async () => {
+      if (id) return { items: [await api(path)], total: 1, statuses: [] };
+      return api<{ items: unknown[]; total: number; statuses: string[] }>(path);
+    },
+  });
+  const entries = useEntries(
+    page,
+    history ? { [page]: remote.data?.items ?? [] } : undefined,
   );
-  const [filter, setFilter] = useState(inspection ? "INSPECTION_PENDING" : "");
-  const [sort, setSort] = useState("Newest");
-  const [current, setCurrent] = useState(1);
-  const [tab, setTab] = useState("All");
+  if (history && remote.error)
+    return <Failure error={remote.error} retry={remote.refetch} />;
+  if (history && !remote.data) return <p>Loading history…</p>;
+  const back = location.state?.from ?? "/" + page;
   const tasks = page === "deliveries" || page === "pickups";
-  const rows = entries.filter(
-    (r) =>
-      (!id || r.id === id) &&
-      (!filter || r.status === filter) &&
-      [r.title, r.id, r.status, r.sub, r.group]
-        .join(" ")
-        .toLowerCase()
-        .includes(q.toLowerCase()) &&
-      (tab === "All" ||
-        (tab === "Available" && r.status === "OPEN") ||
-        (tab === "Mine" && r.group === user.id) ||
-        (tab === "Completed" &&
-          ["DELIVERED", "COMPLETED", "RESOLVED", "RETURNED"].includes(
-            r.status,
-          )) ||
-        (tab === "Active" &&
-          ![
-            "DELIVERED",
-            "COMPLETED",
-            "RESOLVED",
-            "CANCELLED",
-            "RETURNED",
-          ].includes(r.status))),
-  );
-  if (sort === "Earliest") rows.sort((a, b) => a.when.localeCompare(b.when));
-  if (sort === "Name") rows.sort((a, b) => a.title.localeCompare(b.title));
-  const pages = Math.max(1, Math.ceil(rows.length / 10)),
+  const rows = history
+    ? entries
+    : entries.filter(
+        (r) =>
+          (!id || r.id === id) &&
+          (!filter || r.status === filter) &&
+          [r.title, r.id, r.status, r.sub, r.group]
+            .join(" ")
+            .toLowerCase()
+            .includes(q.toLowerCase()) &&
+          (tab === "All" ||
+            (tab === "Available" && r.status === "OPEN") ||
+            (tab === "Mine" && r.group === user.id) ||
+            (tab === "Completed" &&
+              ["DELIVERED", "COMPLETED", "RESOLVED", "RETURNED"].includes(
+                r.status,
+              )) ||
+            (tab === "Active" &&
+              ![
+                "DELIVERED",
+                "COMPLETED",
+                "RESOLVED",
+                "CANCELLED",
+                "RETURNED",
+              ].includes(r.status))),
+      );
+  if (!history && sort === "Earliest")
+    rows.sort((a, b) => a.when.localeCompare(b.when));
+  if (!history && sort === "Name")
+    rows.sort((a, b) => a.title.localeCompare(b.title));
+  const total = history ? remote.data!.total : rows.length;
+  const pages = Math.max(1, Math.ceil(total / 10)),
     index = Math.min(current, pages);
   const tabs =
     user.role === "Volunteer"
@@ -68,7 +120,7 @@ export function Records({
   return (
     <div className="stack">
       {id ? (
-        <Link to={"/" + page}>← All {page.replace("-", " ")}</Link>
+        <Link to={back}>← All {page.replace("-", " ")}</Link>
       ) : (
         <>
           {tasks && !inspection && (
@@ -78,8 +130,7 @@ export function Records({
                   key={t}
                   aria-pressed={t === tab}
                   onClick={() => {
-                    setTab(t);
-                    setCurrent(1);
+                    update("tab", t);
                   }}
                 >
                   {t}
@@ -96,8 +147,7 @@ export function Records({
                 aria-label="Search"
                 value={q}
                 onChange={(e) => {
-                  search(e.target.value);
-                  setCurrent(1);
+                  update("q", e.target.value);
                 }}
               />
             </span>
@@ -106,12 +156,15 @@ export function Records({
                 aria-label="Filter"
                 value={filter}
                 onChange={(e) => {
-                  setFilter(e.target.value);
-                  setCurrent(1);
+                  update("filter", e.target.value);
                 }}
               >
                 <option value="">All statuses</option>
-                {[...new Set(entries.map((e) => e.status))].map((s) => (
+                {(
+                  remote.data?.statuses ?? [
+                    ...new Set(entries.map((e) => e.status)),
+                  ]
+                ).map((s) => (
                   <option value={s} key={s}>
                     {words(s)}
                   </option>
@@ -121,7 +174,7 @@ export function Records({
             <select
               aria-label="Sort"
               value={sort}
-              onChange={(e) => setSort(e.target.value)}
+              onChange={(e) => update("sort", e.target.value)}
             >
               <option>Newest</option>
               <option>Earliest</option>
@@ -153,44 +206,66 @@ export function Records({
                   " yet."}
           </Empty>
         ) : (
-          rows.slice((index - 1) * 10, index * 10).map((r) => (
-            <article key={r.id}>
-              <button
-                className="row"
-                aria-expanded={!!id}
-                onClick={() => nav("/" + page + (id ? "" : "/" + r.id))}
-              >
-                <span>
-                  <b>{r.title}</b>
-                  <small>
-                    {r.sub} · {ref(r.id)}
-                  </small>
-                </span>
-                <span className={"status " + r.status.split(" ")[0]}>
-                  {words(r.status)}
-                </span>
-                <time>
-                  {page === "pickups"
-                    ? "Pickup · "
-                    : page === "requests" || page === "deliveries"
-                      ? "Due · "
-                      : ""}
-                  {date(r.when)}
-                </time>
-                <ChevronRight />
-              </button>
-              {id && (
-                <div className="detail">
-                  <div className="stack">{r.detail}</div>
-                  <div className="actions">{r.actions}</div>
-                </div>
-              )}
-            </article>
-          ))
+          (history ? rows : rows.slice((index - 1) * 10, index * 10)).map(
+            (r) => (
+              <article key={r.id}>
+                <button
+                  className="row"
+                  aria-expanded={!!id}
+                  onClick={() =>
+                    id
+                      ? nav(back)
+                      : nav("/" + page + "/" + r.id, {
+                          state: { from: location.pathname + location.search },
+                        })
+                  }
+                >
+                  <span>
+                    <b>{r.title}</b>
+                    <small>
+                      {r.sub} · {ref(r.id)}
+                    </small>
+                  </span>
+                  <span className={"status " + r.status.split(" ")[0]}>
+                    {words(r.status)}
+                  </span>
+                  <time>
+                    {page === "pickups"
+                      ? "Pickup · "
+                      : page === "requests" || page === "deliveries"
+                        ? "Due · "
+                        : ""}
+                    {date(r.when)}
+                    {r.overdue && Date.parse(r.when) < Date.now() && (
+                      <small>Overdue</small>
+                    )}
+                    {r.status === "CLAIMED" && r.expires && (
+                      <small>
+                        {r.expires <= Date.now()
+                          ? "Expired"
+                          : "Claim expires " +
+                            date(r.expires) +
+                            " · " +
+                            Math.ceil((r.expires - Date.now()) / 60000) +
+                            " min left"}
+                      </small>
+                    )}
+                  </time>
+                  <ChevronRight />
+                </button>
+                {id && (
+                  <div className="detail">
+                    <div className="stack">{r.detail}</div>
+                    <div className="actions">{r.actions}</div>
+                  </div>
+                )}
+              </article>
+            ),
+          )
         )}
-        {rows.length > 10 && (
+        {total > 10 && (
           <footer>
-            {rows.length} records · Page {index} of {pages}
+            {total} records · Page {index} of {pages}
             <button
               aria-label="Previous"
               disabled={index === 1}

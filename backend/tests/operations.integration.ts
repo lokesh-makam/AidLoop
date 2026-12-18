@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { fixture, secret } from "./fixture";
+import { allowRateWindow, fixture, secret } from "./fixture";
 import type { Notice } from "../../shared/model";
 test("job deduplication, operation IDs, rollback and persisted access", async (t) => {
   const f = await fixture();
@@ -24,9 +24,9 @@ test("job deduplication, operation IDs, rollback and persisted access", async (t
   const offer = {
     donor: "Desk",
     address: "Test",
-    contact: "Reception",
+    contact: "reception@example.org",
     items: [{ category: "Caps", quantity: 3 }],
-    pickupAt: new Date(Date.now() - 3600000).toISOString(),
+    pickupAt: new Date(Date.now() + 60000).toISOString(),
   };
   const key = randomUUID();
   const pickup = await admin("pickups", offer, 201, key);
@@ -34,8 +34,8 @@ test("job deduplication, operation IDs, rollback and persisted access", async (t
   assert.equal((await list("pickups")).length, 1);
   const path = "pickups/" + pickup.id;
   await v(path + "/claim", {});
-  await reminders();
-  await reminders();
+  await reminders(Date.now() + 70000);
+  await reminders(Date.now() + 70000);
   const later = Date.now() + 8 * 86400000;
   await reminders(later);
   await reminders(later);
@@ -87,6 +87,7 @@ test("job deduplication, operation IDs, rollback and persisted access", async (t
     assert.equal(res.status, 200);
     assert.match(await res.text(), /^id,category/);
   }
+  await allowRateWindow(300);
   for (let i = 0; i < 10; i++)
     await f.agent()(
       "auth/login",

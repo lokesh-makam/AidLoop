@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef, useEffect } from "react";
 import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -26,6 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import {
+  categories,
   unallocated,
   ref,
   label,
@@ -33,6 +34,9 @@ import {
   finished,
   type Resource,
   type Proposal,
+  type EventRow,
+  outstanding,
+  pendingDemand,
 } from "../../shared/model";
 import { api, Failure, useApp } from "./api";
 import { Records, Empty } from "./Records";
@@ -67,6 +71,12 @@ function Dashboard() {
     queryFn: () => api<Proposal[]>("allocations/recommend"),
     enabled: coordinator,
     refetchInterval: 20000,
+  });
+  const recent = useQuery({
+    queryKey: ["history", user.id, "recent"],
+    queryFn: () => api<{ items: EventRow[] }>("audit?limit=6"),
+    enabled: coordinator,
+    staleTime: 60000,
   });
   const needs = d.requests.filter(activeNeed);
   const stock = d.inventory;
@@ -175,7 +185,7 @@ function Dashboard() {
           ],
           [
             "Still needed",
-            needs.reduce((n, r) => n + r.quantity - r.delivered, 0),
+            needs.reduce((n, r) => n + outstanding(r), 0),
             "requests",
           ],
         ];
@@ -206,6 +216,13 @@ function Dashboard() {
   }
   return (
     <div className="stack">
+      {!volunteer && d.requests.some((r) => pendingDemand(r) > 0) && (
+        <Link to="/requests">
+          {d.requests.reduce((n, r) => n + pendingDemand(r), 0)} units awaiting
+          approval · review requests
+        </Link>
+      )}
+      {recent.error && <Failure error={recent.error} retry={recent.refetch} />}
       {plans.error && <Failure error={plans.error} retry={plans.refetch} />}
       <div className="metrics">
         {metrics.map(([title, n, page]) => {
@@ -234,7 +251,7 @@ function Dashboard() {
         {block(
           coordinator ? "Recent activity" : "Notifications",
           coordinator
-            ? d.audit.map((a) => [
+            ? (recent.data?.items ?? []).map((a) => [
                 "/audit/" + a.id,
                 a.action,
                 date(a.createdAt),
@@ -258,7 +275,13 @@ function Dashboard() {
                   label(r) + " · " + r.priority,
                   unallocated(r) +
                     " unallocated · " +
-                    (plan ? plan.shortage + " short · " : "") +
+                    (plan?.declined
+                      ? "Rejected · "
+                      : plan
+                        ? plan.shortage +
+                          " short · " +
+                          (plan.deferred ? plan.deferred + " deferred · " : "")
+                        : "") +
                     date(r.due),
                 ];
               }),
@@ -268,7 +291,9 @@ function Dashboard() {
             "Recent discrepancies",
             d.discrepancies.map((i) => [
               "/discrepancies/" + i.id,
-              i.quantity + " × " + label(i),
+              (i.status === "PENDING"
+                ? (i.remaining ?? i.quantity) + " unresolved · "
+                : i.quantity + " reviewed · ") + label(i),
               i.status + " · " + date(i.createdAt),
             ]),
           )}
@@ -291,74 +316,126 @@ function Recommendations() {
         on approval.
       </p>
       {!q.data.length && <Empty>No approved requests need allocation.</Empty>}
-      {q.data.map(({ need: r, token, sources, shortage, declined }) => (
-        <section className="panel block stack" key={r.id}>
-          <h2>
-            {data.shelters.find((s) => s.id === r.shelterId)?.name} ·{" "}
-            {unallocated(r)} × {label(r)}
-          </h2>
-          <p>
-            {r.priority} · Due {date(r.due)} · {shortage} short
-          </p>
-          {sources.map((s) => (
-            <div key={s.stockId}>
-              <b>
-                {s.quantity} from{" "}
-                {
-                  data["collection-points"].find((p) => p.id === s.pointId)
-                    ?.name
-                }
-              </b>
-              <small>{s.reason}</small>
-            </div>
-          ))}
-          {declined ? (
-            <button
-              disabled={busy}
-              onClick={() =>
-                send(
-                  "allocations/" + r.id + "/reconsider",
-                  { token },
-                  "Include this request in the stock plan again?",
-                )
-              }
-            >
-              Reconsider proposal
-            </button>
-          ) : (
-            sources.length > 0 && (
-              <div className="actions">
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() =>
-                    send(
-                      "allocations/" + r.id + "/approve",
-                      { token },
-                      "Reserve the proposed quantities?",
-                    )
+      {q.data.map(
+        ({ need: r, token, sources, shortage, deferred, slots, declined }) => (
+          <section className="panel block stack" key={r.id}>
+            <h2>
+              {data.shelters.find((s) => s.id === r.shelterId)?.name} ·{" "}
+              {unallocated(r)} × {label(r)}
+            </h2>
+            <p>
+              {r.priority} · Due {date(r.due)} ·{" "}
+              {declined
+                ? "Rejected · excluded until reconsidered"
+                : shortage +
+                  " short · " +
+                  deferred +
+                  " deferred · " +
+                  slots +
+                  " reservation slots open"}
+            </p>
+            {!declined && (
+              <p>
+                {shortage + deferred} units remain after this batch.{" "}
+                {deferred > 0 &&
+                  "Reserve again once current reservations leave storage or are released."}
+              </p>
+            )}
+            {sources.map((s) => (
+              <div key={s.stockId}>
+                <b>
+                  {s.quantity} from{" "}
+                  {
+                    data["collection-points"].find((p) => p.id === s.pointId)
+                      ?.name
                   }
-                >
-                  Reserve stock
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() =>
-                    send(
-                      "allocations/" + r.id + "/reject",
-                      { token },
-                      "Reject this proposal?",
-                    )
-                  }
-                >
-                  Reject proposal
-                </button>
+                </b>
+                <small>{s.reason}</small>
               </div>
-            )
-          )}
-        </section>
-      ))}
+            ))}
+            {declined ? (
+              <button
+                disabled={busy}
+                onClick={() =>
+                  send(
+                    "allocations/" + r.id + "/reconsider",
+                    { token },
+                    "Include this request in the stock plan again?",
+                  )
+                }
+              >
+                Reconsider proposal
+              </button>
+            ) : (
+              sources.length > 0 && (
+                <div className="actions">
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={() =>
+                      send(
+                        "allocations/" + r.id + "/approve",
+                        { token },
+                        "Reserve the proposed quantities?",
+                      )
+                    }
+                  >
+                    Reserve stock
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() =>
+                      send(
+                        "allocations/" + r.id + "/reject",
+                        { token },
+                        "Reject this proposal?",
+                      )
+                    }
+                  >
+                    Reject proposal
+                  </button>
+                </div>
+              )
+            )}
+          </section>
+        ),
+      )}
     </div>
+  );
+}
+function Reports() {
+  const { data } = useApp();
+  const [category, setCategory] = useState("");
+  return (
+    <section className="panel block stack">
+      <h2>Export records</h2>
+      <label>
+        Category
+        <select value={category} onChange={(e) => setCategory(e.target.value)}>
+          <option value="">All categories</option>
+          {categories.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+      </label>
+      {(["inventory", "requests", "deliveries"] as const).map((k) => (
+        <a
+          key={k}
+          className="button"
+          href={
+            "/api/reports/" +
+            k +
+            (category ? "?category=" + encodeURIComponent(category) : "")
+          }
+          download
+        >
+          <Download />
+          {menu[k][0]} ·{" "}
+          {data[k].filter((r) => !category || r.category === category).length}{" "}
+          records · CSV
+        </a>
+      ))}
+    </section>
   );
 }
 function Page() {
@@ -414,15 +491,7 @@ function Page() {
           </Form>
         </section>
       ) : page === "reports" ? (
-        <section className="panel block stack">
-          <h2>Export records</h2>
-          {(["inventory", "requests", "deliveries"] as const).map((k) => (
-            <a key={k} className="button" href={"/api/reports/" + k} download>
-              <Download />
-              {menu[k][0]} · {data[k].length} records · CSV
-            </a>
-          ))}
-        </section>
+        <Reports />
       ) : (
         <Records
           key={page + (id ?? "")}
@@ -437,6 +506,33 @@ function Page() {
 export function Shell() {
   const { user, data, send, busy } = useApp();
   const [drawer, setDrawer] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null),
+    panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!drawer) return;
+    const menu = panel.current!,
+      opener = trigger.current;
+    const items = menu.querySelectorAll<HTMLElement>("a,button");
+    items[0]?.focus();
+    function trap(e: KeyboardEvent) {
+      if (e.key !== "Tab") return;
+      const first = items[0],
+        last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      }
+      if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+    menu.addEventListener("keydown", trap);
+    return () => {
+      menu.removeEventListener("keydown", trap);
+      opener?.focus();
+    };
+  }, [drawer]);
   const count = data.notifications.filter((n) => !n.read).length;
   return (
     <div
@@ -452,7 +548,7 @@ export function Shell() {
           onClick={() => setDrawer(false)}
         />
       )}
-      <aside className={drawer ? "shown" : ""}>
+      <aside ref={panel} className={drawer ? "shown" : ""}>
         <Brand />
         <nav>
           {Object.entries(menu)
@@ -488,6 +584,8 @@ export function Shell() {
         <header className="topbar">
           <button
             className="mobile icon"
+            ref={trigger}
+            aria-expanded={drawer}
             aria-label="Menu"
             onClick={() => setDrawer(!drawer)}
           >

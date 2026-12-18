@@ -1,11 +1,44 @@
 import type { Express } from "express";
 import { z } from "zod";
-import { list } from "../repositories/store";
+import { list, must } from "../repositories/store";
 import { check } from "../errors";
 import { resource, snapshot, view } from "../services/views";
 export function mountRead(app: Express) {
   app.get("/api/dashboard", async (req, res) => {
     res.json(await snapshot(req.member));
+  });
+  app.get("/api/deliveries/:id/timeline", async (req, res) => {
+    const d = (await view(req.member, "deliveries")).find(
+      (r) => r.id === req.params.id,
+    );
+    check(d, "Record not found.", 404);
+    const stages: Record<string, string> = {
+      "Delivery scheduled": "Created",
+      "Delivery assigned": "Claimed",
+      "Supplies collected": "Collected",
+      "Out for delivery": "Dispatched",
+      "Confirm the received quantity": "Awaiting confirmation",
+      "Assignment expired": "Claim expired",
+      "Assignment released": "Released",
+      "Delivery cancelled": "Cancelled",
+    };
+    const entries = (await list("audit", "groupKey", d.id)).flatMap((e) => {
+      if (e.resource !== "deliveries") return [];
+      let label = stages[e.action];
+      if (e.action.startsWith("Confirmed ")) {
+        const [, received, total] =
+          e.action.match(/^Confirmed (\d+) of (\d+)/) ?? [];
+        label = received && received === total ? "Delivered" : e.action;
+      }
+      if (e.action.startsWith("Custody transferred"))
+        label = "Custody transferred";
+      if (e.action.startsWith("Delivery cancelled")) label = "Cancelled";
+      if (e.action.startsWith("Discrepancy ·")) label = "Discrepancy reviewed";
+      return label ? [{ label, at: e.createdAt }] : [];
+    });
+    if (!entries.some((e) => e.label === "Created"))
+      entries.unshift({ label: "Created", at: d.createdAt });
+    res.json({ entries });
   });
   app.get("/api/:resource{/:id}", async (req, res) => {
     const k = resource(req.params.resource);
@@ -15,6 +48,14 @@ export function mountRead(app: Express) {
         group: z.string().min(1).max(160).optional(),
       })
       .parse(req.query);
+    if (
+      req.params.id &&
+      req.member.role === "Coordinator" &&
+      (k === "movements" || k === "audit")
+    ) {
+      res.json(await must(k, req.params.id));
+      return;
+    }
     const indexed =
       req.member.role === "Coordinator" &&
       k !== "users" &&
@@ -30,21 +71,43 @@ export function mountRead(app: Express) {
       res.json(record);
       return;
     }
-    const { page, limit, q } = z
+    const { page, limit, q, status, sort } = z
       .object({
         page: z.coerce.number().int().positive().default(1),
         limit: z.coerce.number().int().min(1).max(100).default(25),
-        q: z.string().max(100).default(""),
+        q: z.string().max(160).default(""),
+        status: z.string().max(160).default(""),
+        sort: z.enum(["Newest", "Earliest", "Name"]).default("Newest"),
       })
       .parse(req.query);
+    const isHistory = k === "movements" || k === "audit";
+    const historyStatus = (r: (typeof data)[number]) =>
+      "resource" in r ? r.resource : "destination" in r ? r.destination : "";
+    const title = (r: (typeof data)[number]) =>
+      "action" in r
+        ? r.action
+        : "destination" in r
+          ? [r.supply || r.category, r.size, r.quantity].join(" ")
+          : "";
+    const statuses = isHistory
+      ? [...new Set(data.map(historyStatus))]
+      : undefined;
     const filtered = data
+      .filter((r) => !isHistory || !status || historyStatus(r) === status)
       .filter(
         (r) => !q || JSON.stringify(r).toLowerCase().includes(q.toLowerCase()),
       )
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) =>
+        sort === "Name"
+          ? title(a).localeCompare(title(b))
+          : (sort === "Earliest" ? 1 : -1) *
+            (a.createdAt.localeCompare(b.createdAt) ||
+              a.id.localeCompare(b.id)),
+      );
     res.json({
       items: filtered.slice((page - 1) * limit, page * limit),
       total: filtered.length,
+      statuses,
     });
   });
 }

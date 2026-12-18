@@ -2,6 +2,9 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import {
   bins,
+  responsibilities,
+  outstanding,
+  pendingDemand,
   label,
   ref,
   activeNeed,
@@ -12,10 +15,60 @@ import {
   type Pickup,
   type Place,
 } from "../../shared/model";
-import { useApp } from "./api";
+import { useQuery } from "@tanstack/react-query";
+import { api, Failure, useApp } from "./api";
 import { TaskActions, RequestActions } from "./Actions";
-import { Form, Field, PlaceForm } from "./Forms";
+import { Form, Field, PlaceForm, Resolve } from "./Forms";
 import { date, words, item } from "./format";
+function Impact({
+  kind,
+  id,
+}: {
+  kind: "shelters" | "users" | "collection-points";
+  id: string;
+}) {
+  const { data } = useApp();
+  const r = responsibilities(kind, id, data);
+  return (
+    <div>
+      <p>Before deactivation</p>
+      <small>
+        {r.pending} pending requests · {r.assignments} active assignments ·{" "}
+        {r.reserved} reserved · {r.transit} in transit · {r.inspections} pending
+        inspections · {r.issues} unresolved discrepancies
+      </small>
+      {r.blocked ? (
+        <p>Complete or transfer responsibilities before deactivation.</p>
+      ) : (
+        <small>
+          New work will pause. Existing uncollected tasks can be released or
+          cancelled.
+        </small>
+      )}
+    </div>
+  );
+}
+function Timeline({ delivery }: { delivery: Delivery }) {
+  const { user } = useApp();
+  const q = useQuery({
+    queryKey: ["timeline", user.id, delivery.id, delivery.version],
+    queryFn: () =>
+      api<{ entries: { label: string; at: string }[] }>(
+        "deliveries/" + delivery.id + "/timeline",
+      ),
+  });
+  if (q.error) return <Failure error={q.error} retry={q.refetch} />;
+  return (
+    <ol className="timeline" aria-label="Delivery progress">
+      {q.data?.entries.map((e, i) => (
+        <li key={i}>
+          {e.label} <small>{date(e.at)}</small>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 const location = (p?: Place) =>
   p &&
   [p.name, p.address, p.city, p.postalCode, p.hours, p.contactPerson, p.contact]
@@ -29,10 +82,13 @@ type Entry = {
   status: string;
   actions?: ReactNode;
   when: string;
+  expires?: number;
+  overdue?: boolean;
   group?: string;
 };
-function useDirectory() {
-  const { user, data: d, send, open, busy } = useApp();
+function useDirectory(overrides?: Partial<import("./api").Data>) {
+  const { user, data, send, open, busy } = useApp();
+  const d = { ...data, ...overrides };
   const point = (id: string) => d["collection-points"].find((p) => p.id === id);
   const shelter = (id: string) => d.shelters.find((p) => p.id === id);
   const name = (id: string) =>
@@ -79,6 +135,7 @@ function places(
             {location(p)}{" "}
             {p.latitude != null && " · " + p.latitude + ", " + p.longitude}
           </p>
+          {p.active && <Impact kind={page} id={p.id} />}
           {isPoint ? (
             <p>
               {stock.reduce((n, s) => n + s.available, 0)} available ·{" "}
@@ -97,9 +154,9 @@ function places(
           ) : (
             <p>
               {needs.length} current requests ·{" "}
-              {needs.reduce((n, r) => n + r.quantity - r.delivered, 0)}{" "}
-              outstanding · {needs.reduce((n, r) => n + r.committed, 0)}{" "}
-              allocated · {ds.filter((t) => !finished(t)).length} incoming ·{" "}
+              {needs.reduce((n, r) => n + outstanding(r), 0)} outstanding ·{" "}
+              {needs.reduce((n, r) => n + r.committed, 0)} allocated ·{" "}
+              {ds.filter((t) => !finished(t)).length} incoming ·{" "}
               {ds.filter((t) => t.status === "DELIVERED").length} completed
               deliveries
             </p>
@@ -125,14 +182,30 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
     return d.pickups.map((p) => ({
       id: p.id,
       title: p.items.map(item).join(", "),
-      sub: p.donor || "Donation offer",
+      sub: [
+        p.donor,
+        [p.area, p.city].filter(Boolean).join(", ") || "Area not supplied",
+      ]
+        .filter(Boolean)
+        .join(" · "),
       status: p.status,
       when: p.pickupAt,
+      expires: p.expires,
+      overdue: !finished(p),
       group: p.volunteerId,
       detail: (
         <>
           {person(p)}
           <p>{[p.contact, p.address, p.notes].filter(Boolean).join(" · ")}</p>
+          {p.inspection?.map((item, i) => (
+            <p key={i}>
+              Item {i + 1} inspected ·{" "}
+              {Object.entries(item.counts)
+                .map(([k, n]) => n + " " + k)
+                .join(" · ")}{" "}
+              {item.reason}
+            </p>
+          ))}
           {p.lines?.map((l, i) => (
             <p key={i}>
               {item(l)} · {l.condition} · {point(l.pointId)?.name} {l.notes}
@@ -147,13 +220,19 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
     return d.deliveries.map((t) => ({
       id: t.id,
       title: item(t),
-      sub: point(t.pointId)?.name + " → " + shelter(t.shelterId)?.name,
+      sub:
+        [point(t.pointId)?.name, point(t.pointId)?.city].join(" · ") +
+        " → " +
+        [shelter(t.shelterId)?.name, shelter(t.shelterId)?.city].join(" · "),
+      expires: t.expires,
+      overdue: !finished(t),
       when: t.due,
       status: t.status,
       group: t.volunteerId,
       detail: (
         <>
           {person(t)}
+          <Timeline delivery={t} />
           <p>From {location(point(t.pointId))}</p>
           <p>To {location(shelter(t.shelterId))}</p>
           <p>
@@ -192,15 +271,30 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
               ))}
           <p>
             {r.quantity} requested · {r.committed} committed · {r.delivered}{" "}
-            delivered · {r.quantity - r.delivered} outstanding ·{" "}
-            {unallocated(r)} unallocated
+            delivered · {outstanding(r)} outstanding · {unallocated(r)}{" "}
+            unallocated · {pendingDemand(r)} pending approval
           </p>
           {r.change && (
-            <b>
-              Requested change to {r.change.quantity} units · {r.change.reason}{" "}
-              · Release{" "}
-              {Math.max(0, r.committed + r.delivered - r.change.quantity)} units
-            </b>
+            <div>
+              <b>
+                Pending approval · {r.quantity} → {r.change.quantity} (
+                {r.change.quantity > r.quantity ? "+" : ""}
+                {r.change.quantity - r.quantity})
+              </b>
+              <p>{r.change.reason}</p>
+              <p>
+                Release{" "}
+                {Math.max(0, r.committed + r.delivered - r.change.quantity)}{" "}
+                units · Additional shortage at submission{" "}
+                {r.change.additionalShortage ?? "unknown"}
+              </p>
+              {(r.change.affected ?? []).map((a) => (
+                <p key={a.id}>
+                  Reservation {ref(a.id)} · {a.quantity} to release{" "}
+                  {a.deliveryId && " · cancel delivery " + ref(a.deliveryId)}
+                </p>
+              ))}
+            </div>
           )}
           {d.allocations
             .filter((a) => a.requestId === r.id)
@@ -364,37 +458,35 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
             Delivery {ref(i.deliveryId)}
           </Link>
           <p>
-            {i.resolution} {i.reason}
+            {i.remaining ?? (i.status === "RESOLVED" ? 0 : i.quantity)}{" "}
+            unresolved
           </p>
+          {i.history?.map((h, k) => (
+            <p key={k}>
+              {date(h.at)} · {ref(h.actor)} · {h.reason} ·{" "}
+              {Object.entries(h.quantities)
+                .filter(([, n]) => n)
+                .map(([kind, n]) => n + " " + kind)
+                .join(" · ")}
+            </p>
+          )) ?? (
+            <p>
+              {i.resolution} {i.reason}
+            </p>
+          )}
         </>
       ),
-      actions: i.status === "PENDING" && user.role === "Coordinator" && (
-        <button
-          onClick={() =>
-            open(
-              "Resolve discrepancy",
-              <Form
-                path={"discrepancies/" + i.id + "/resolve"}
-                question="Confirm this resolution?"
-              >
-                <Field
-                  name="resolution"
-                  title="Disposition"
-                  options={[
-                    ["returned", "Physically returned · quarantine"],
-                    ["redeliver", "Subsequent receipt · request new code"],
-                    ["lost", "Lost"],
-                    ["damaged", "Damaged"],
-                  ]}
-                />
-                <Field name="reason" title="Reason" />
-              </Form>,
-            )
-          }
-        >
-          Resolve discrepancy
-        </button>
-      ),
+      actions: i.status === "PENDING" &&
+        d.deliveries.some(
+          (t) => t.id === i.deliveryId && t.status === "DISCREPANCY_PENDING",
+        ) &&
+        user.role === "Coordinator" && (
+          <button
+            onClick={() => open("Resolve discrepancy", <Resolve issue={i} />)}
+          >
+            Resolve discrepancy
+          </button>
+        ),
     }));
   },
   users: ({ d, shelter, send, busy, tasks }) => {
@@ -407,6 +499,9 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
       detail: (
         <>
           {u.shelterId && shelter(u.shelterId)?.name}
+          {u.active && u.role !== "Coordinator" && (
+            <Impact kind="users" id={u.id} />
+          )}
           {tasks
             .filter((t) => t.volunteerId === u.id)
             .map((t) => (
@@ -426,7 +521,7 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
           onClick={() =>
             send(
               "users/" + u.id,
-              { active: !u.active },
+              { active: !u.active, version: u.version },
               "Change account access?",
             )
           }
@@ -486,7 +581,10 @@ const rows: Record<Resource, (directory: Directory) => Entry[]> = {
     }));
   },
 };
-export function useEntries(page: Resource) {
-  const directory = useDirectory();
+export function useEntries(
+  page: Resource,
+  overrides?: Partial<import("./api").Data>,
+) {
+  const directory = useDirectory(overrides);
   return rows[page](directory);
 }

@@ -9,6 +9,8 @@ import {
   type Item,
   type Need,
   type Place,
+  type Inspection,
+  type Discrepancy,
 } from "../../shared/model";
 import { useApp, api, Failure } from "./api";
 type Values = Record<string, string>;
@@ -35,13 +37,24 @@ export function Field({
   optional,
   onChange,
 }: Props) {
+  const [selection, setSelection] = useState(value);
+  const choice =
+    selection === undefined
+      ? options?.[0]
+      : options?.find((o) => typeof o !== "string" && o[0] === selection);
   const props = { name, required: !optional, defaultValue: value };
   return (
     <label>
       {title}
       {optional && <span className="muted font-normal"> (optional)</span>}
       {options ? (
-        <select {...props} onChange={(e) => onChange?.(e.target.value)}>
+        <select
+          {...props}
+          onChange={(e) => {
+            setSelection(e.target.value);
+            onChange?.(e.target.value);
+          }}
+        >
           {options.map((o) =>
             typeof o === "string" ? (
               <option key={o}>{o}</option>
@@ -72,6 +85,9 @@ export function Field({
           step={["latitude", "longitude"].includes(name) ? "any" : undefined}
           pattern={name === "code" ? "[0-9]{6}" : undefined}
         />
+      )}
+      {choice && typeof choice !== "string" && choice[1].length > 24 && (
+        <small>{choice[1]}</small>
       )}
     </label>
   );
@@ -124,6 +140,7 @@ export function PlaceForm({
       path={(point ? "collection-points" : "shelters") + (r ? "/" + r.id : "")}
       build={(v) => ({
         ...v,
+        version: r?.version,
         active: v.active === "Active",
         latitude: v.latitude ? Number(v.latitude) : undefined,
         longitude: v.longitude ? Number(v.longitude) : undefined,
@@ -279,17 +296,41 @@ function supply(v: Values, p = "") {
     supply: v[p + "supply"],
   };
 }
-export function PickupForm({ pickup }: { pickup?: Pickup }) {
+export function PickupForm({
+  pickup,
+  edit,
+}: {
+  pickup?: Pickup;
+  edit?: Pickup;
+}) {
+  const scheduled = edit && new Date(edit.pickupAt);
+  const localTime =
+    scheduled &&
+    new Date(scheduled.valueOf() - scheduled.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
   const [lines, setLines] = useState<{ item?: Item; i: number }[]>(
-    () => pickup?.items.map((item, i) => ({ item, i })) ?? [{ i: 0 }],
+    () => (pickup ?? edit)?.items.map((item, i) => ({ item, i })) ?? [{ i: 0 }],
   );
   const { data } = useApp();
   if (pickup && !choices(data["collection-points"]).length)
     return <p>Ask the coordinator to activate a receiving point.</p>;
   return (
     <Form
-      path={pickup ? "pickups/" + pickup.id + "/collect" : "pickups"}
-      submit={pickup ? "Record collection" : "Register donation"}
+      path={
+        pickup
+          ? "pickups/" + pickup.id + "/collect"
+          : edit
+            ? "pickups/" + edit.id + "/edit"
+            : "pickups"
+      }
+      submit={
+        pickup
+          ? "Record collection"
+          : edit
+            ? "Save donation"
+            : "Register donation"
+      }
       build={(v) => {
         const items = lines.map(({ i }) => ({
           ...supply(v, i + "-"),
@@ -300,7 +341,10 @@ export function PickupForm({ pickup }: { pickup?: Pickup }) {
         return pickup
           ? { lines: items }
           : {
+              version: edit?.version,
               donor: v.donor,
+              area: v.area,
+              city: v.city,
               address: v.address,
               contact: v.contact,
               pickupAt: new Date(v.pickupAt).toISOString(),
@@ -311,15 +355,37 @@ export function PickupForm({ pickup }: { pickup?: Pickup }) {
     >
       {!pickup && (
         <>
-          <Field name="donor" title="Donor name or reference" />
-          <Field name="contact" title="Phone or email" />
-          <Field name="address" title="Pickup address" />
+          <Field
+            name="donor"
+            title="Donor name or reference"
+            value={edit?.donor}
+          />
+          <Field name="contact" title="Phone or email" value={edit?.contact} />
+          <div className="pair">
+            <Field
+              name="area"
+              title="Public area or locality"
+              value={edit?.area}
+            />
+            <Field name="city" title="Public city" value={edit?.city} />
+          </div>
+          <Field
+            name="address"
+            title="Pickup address · private"
+            value={edit?.address}
+          />
           <Field
             name="pickupAt"
             title="Preferred pickup"
+            value={localTime}
             type="datetime-local"
           />
-          <Field name="notes" title="Instructions" optional />
+          <Field
+            name="notes"
+            title="Instructions"
+            value={edit?.notes}
+            optional
+          />
         </>
       )}
       {lines.map(({ i, item }, index) => (
@@ -353,27 +419,191 @@ export function PickupForm({ pickup }: { pickup?: Pickup }) {
   );
 }
 export function Inspect({ pickup: p }: { pickup: Pickup }) {
+  const { busy, send } = useApp();
+  const [rows, setRows] = useState<Inspection[]>(() =>
+    p.lines!.map((l) => ({
+      quantity: l.quantity,
+      counts: {
+        New: 0,
+        Good: 0,
+        "Needs cleaning": 0,
+        Damaged: 0,
+        [l.condition]: l.quantity,
+      },
+    })),
+  );
+  function change(index: number, patch: Partial<Inspection>) {
+    setRows((old) => old.map((l, j) => (index === j ? { ...l, ...patch } : l)));
+  }
+  const total = (r: Inspection) =>
+    conditions.reduce((sum, c) => sum + r.counts[c], 0);
+  const valid = rows.every(
+    (r, i) =>
+      Number.isInteger(r.quantity) &&
+      r.quantity >= 0 &&
+      total(r) === r.quantity &&
+      Object.values(r.counts).every((n) => n >= 0 && Number.isInteger(n)) &&
+      (r.quantity === p.lines![i].quantity || r.reason?.trim()),
+  );
   return (
-    <Form
-      path={"pickups/" + p.id + "/inspect"}
-      submit="Approve inspection"
-      question="Post these quantities to the inventory ledger?"
-      build={(v) => ({ conditions: Object.values(v) })}
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (valid)
+          send(
+            "pickups/" + p.id + "/inspect",
+            { inspection: rows },
+            "Post the inspected quantities to inventory?",
+          );
+      }}
     >
-      {p.lines?.map((l, i) => (
-        <Field
-          key={i}
-          name={"line" + i}
-          title={l.quantity + " × " + label(l)}
-          options={conditions}
-          value={l.condition}
-        />
-      ))}
+      {rows.map((r, i) => {
+        const original = p.lines![i];
+        return (
+          <fieldset className="stack" key={i}>
+            <legend>
+              {label(original)} · {original.quantity} collected ·{" "}
+              {original.condition}
+            </legend>
+            <div className="pair">
+              {conditions.map((c) => (
+                <label key={c}>
+                  {c}
+                  <input
+                    name={i + "-" + c}
+                    type="number"
+                    min="0"
+                    max="1000000"
+                    required
+                    value={Number.isNaN(r.counts[c]) ? "" : r.counts[c]}
+                    onChange={(e) =>
+                      change(i, {
+                        counts: { ...r.counts, [c]: e.target.valueAsNumber },
+                      })
+                    }
+                  />
+                </label>
+              ))}
+            </div>
+            <details>
+              <summary>Correct physical count</summary>
+              <label>
+                Physical quantity
+                <input
+                  type="number"
+                  min="0"
+                  max="1000000"
+                  required
+                  value={Number.isNaN(r.quantity) ? "" : r.quantity}
+                  onChange={(e) =>
+                    change(i, {
+                      quantity: e.target.valueAsNumber,
+                      reason: undefined,
+                    })
+                  }
+                />
+              </label>
+              {r.quantity !== original.quantity && (
+                <label>
+                  Correction reason
+                  <input
+                    required
+                    maxLength={160}
+                    value={r.reason ?? ""}
+                    onChange={(e) =>
+                      change(i, { reason: e.target.value || undefined })
+                    }
+                  />
+                </label>
+              )}
+            </details>
+            <p aria-live="polite">
+              {Number.isFinite(total(r) + r.quantity)
+                ? total(r) +
+                  " classified · " +
+                  (r.quantity - total(r)) +
+                  " unclassified out of " +
+                  r.quantity
+                : "Complete each quantity."}
+            </p>
+          </fieldset>
+        );
+      })}
       <p>
-        New and good items become available. Cleaning sends items to quarantine.
-        Damaged items are rejected.
+        New and good items become available. Items needing cleaning enter
+        quarantine. Damaged items are rejected.
       </p>
-    </Form>
+      <button className="primary" disabled={!valid || busy}>
+        Approve inspection
+      </button>
+    </form>
+  );
+}
+export function Resolve({ issue }: { issue: Discrepancy }) {
+  const balance = issue.remaining ?? issue.quantity;
+  const [quantities, set] = useState({
+    returned: balance,
+    lost: 0,
+    damaged: 0,
+    redeliver: 0,
+  });
+  const total = Object.values(quantities).reduce((a, b) => a + b, 0);
+  const { send, busy } = useApp();
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const reason = new FormData(e.currentTarget).get("reason");
+        send(
+          "discrepancies/" + issue.id + "/resolve",
+          { version: issue.version, quantities, reason },
+          "Record this investigation and update inventory?",
+        );
+      }}
+    >
+      <p>
+        {balance} unresolved. Returns enter quarantine. Subsequent delivery
+        requires a fresh recipient code.
+      </p>
+      <div className="pair">
+        {(Object.keys(quantities) as (keyof typeof quantities)[]).map((k) => (
+          <label key={k}>
+            {
+              {
+                returned: "Physically returned",
+                lost: "Lost",
+                damaged: "Damaged",
+                redeliver: "Subsequent receipt",
+              }[k]
+            }
+            <input
+              required
+              type="number"
+              min="0"
+              max={balance}
+              value={Number.isNaN(quantities[k]) ? "" : quantities[k]}
+              onChange={(e) =>
+                set({ ...quantities, [k]: e.target.valueAsNumber })
+              }
+            />
+          </label>
+        ))}
+      </div>
+      <p aria-live="polite">
+        {Number.isFinite(total)
+          ? balance - total + " left to investigate"
+          : "Complete each quantity"}
+      </p>
+      <Field name="reason" title="Reason" />
+      <button
+        className="primary"
+        disabled={busy || !(total > 0 && total <= balance)}
+      >
+        Save
+      </button>
+    </form>
   );
 }
 function RequestForm() {
@@ -438,6 +668,10 @@ export function Change({
     quantity: number;
     release: number;
     deliveries: number;
+    approval: boolean;
+    additionalShortage: number;
+    affected: { id: string; quantity: number; deliveryId?: string }[];
+    version: number;
     reason: string;
   }>();
   const [error, setError] = useState<Error>();
@@ -449,8 +683,10 @@ export function Change({
         <p>
           Change from {r.quantity} to {preview.quantity} units.{" "}
           {preview.release} reserved units will be released and{" "}
-          {preview.deliveries} delivery tasks cancelled.{" "}
-          {preview.release
+          {preview.deliveries} delivery tasks cancelled. Additional shortage{" "}
+          {preview.additionalShortage}. {preview.affected.length} affected
+          reservations.
+          {preview.approval
             ? "Coordinator approval is required."
             : "This takes effect immediately."}
         </p>
@@ -460,7 +696,11 @@ export function Change({
           onClick={() =>
             send(
               path + (cancel ? "cancel" : "change"),
-              preview,
+              {
+                version: preview.version,
+                reason: preview.reason,
+                quantity: preview.quantity,
+              },
               "Confirm this requirement change?",
             )
           }
@@ -476,6 +716,7 @@ export function Change({
         e.preventDefault();
         const fields = new FormData(e.currentTarget);
         const input = {
+          version: r.version,
           quantity: Number(fields.get("quantity")),
           reason: String(fields.get("reason")),
         };
@@ -483,10 +724,14 @@ export function Change({
         try {
           setPreview({
             ...input,
-            ...(await api<{ release: number; deliveries: number }>(
-              path + "preview",
-              input,
-            )),
+            ...(await api<{
+              release: number;
+              deliveries: number;
+              approval: boolean;
+              additionalShortage: number;
+              affected: { id: string; quantity: number; deliveryId?: string }[];
+              version: number;
+            }>(path + "preview", input)),
           });
         } catch (err) {
           setError(err as Error);

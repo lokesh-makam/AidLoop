@@ -45,7 +45,7 @@ function Login() {
         <Brand />
         <section className="panel">
           <h1>Welcome back</h1>
-          <p>Sign in to coordinate winter relief.</p>
+          <p>Relief Coordination Platform</p>
           <form
             className="stack"
             onSubmit={handleSubmit((v) => mutation.mutate(v))}
@@ -142,7 +142,7 @@ function App() {
     },
     staleTime: 60000,
   });
-  if (q.isPending) return <div className="loading">Opening Blanket Run…</div>;
+  if (q.isPending) return <div className="loading">Opening AidLoop…</div>;
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   return q.data ? <Workspace key={q.data.id} user={q.data} /> : <Login />;
 }

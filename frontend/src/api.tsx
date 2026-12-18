@@ -18,17 +18,22 @@ export class HttpError extends Error {
     super(message);
   }
 }
-export async function api<T>(path: string, body?: unknown): Promise<T> {
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  key = crypto.randomUUID() as string,
+): Promise<T> {
   const response = await fetch(
     "/api/" + path,
     body === undefined
-      ? {}
+      ? { signal: AbortSignal.timeout(30000) }
       : {
+          signal: AbortSignal.timeout(30000),
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             "X-Blanket-Run": "1",
-            "Idempotency-Key": crypto.randomUUID(),
+            "Idempotency-Key": key,
           },
           body: JSON.stringify(body),
         },
@@ -36,11 +41,44 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
   const result = await response.json().catch(() => {
     throw Error("API unavailable. Check the server and try again.");
   });
+  if (
+    response.status === 409 &&
+    result?.processed === true &&
+    !result.regenerate
+  )
+    return { processed: true } as T;
   if (!response.ok)
     throw new HttpError(
       response.status,
-      result.error || "Unable to complete request.",
+      typeof result?.error === "string"
+        ? result.error
+        : "Unable to complete request.",
     );
+  if (
+    (path === "dashboard" &&
+      ![
+        "pickups",
+        "collection-points",
+        "requests",
+        "shelters",
+        "inventory",
+        "movements",
+        "deliveries",
+        "allocations",
+        "discrepancies",
+        "users",
+        "audit",
+        "notifications",
+      ].every((k) => Array.isArray(result?.[k]))) ||
+    (path === "allocations/recommend" && !Array.isArray(result)) ||
+    (result === null && path !== "auth/session") ||
+    (result !== null && typeof result !== "object") ||
+    (result &&
+      ["auth/session", "auth/login"].includes(path) &&
+      (!result.id ||
+        !["Coordinator", "Volunteer", "Shelter"].includes(result.role)))
+  )
+    throw Error("Invalid API response. Retry or check the API server.");
   return result;
 }
 export function Failure({
@@ -54,7 +92,13 @@ export function Failure({
     <div role="alert" className="error">
       <AlertCircle size={17} />
       {error.message}
-      {retry && <button onClick={retry}>Retry</button>}
+      {retry && (
+        <button type="button" onClick={retry}>
+          {error instanceof HttpError && error.status === 409
+            ? "Refresh records"
+            : "Retry"}
+        </button>
+      )}
     </div>
   );
 }
@@ -113,9 +157,74 @@ export function Provider({
   } | null>(null);
   const [success, setSuccess] = useState("");
   const [error, setError] = useState<Error>();
+  // Keep only a digest and UUID in this signed-in workspace until the outcome is known.
+  const pending = useRef(new Map<string, string>());
+  async function submit({ path, body }: { path: string; body: unknown }) {
+    const payload = JSON.stringify([path, body]);
+    const digest = Array.from(
+      new Uint8Array(
+        await crypto.subtle.digest(
+          "SHA-256",
+          new TextEncoder().encode(payload),
+        ),
+      ),
+    ).join(".");
+    // Keep credential and confirmation operations out of browser storage.
+    const persistent =
+      !path.startsWith("auth/") &&
+      !path.endsWith("/confirm") &&
+      !path.startsWith("users");
+    const index = "aidloop:pending:" + user.id + ":" + digest;
+    let stored: string | null = null;
+    if (persistent) {
+      try {
+        stored = sessionStorage.getItem(index);
+      } catch {
+        /* Storage may be disabled. The in-memory map still protects retries. */
+      }
+    }
+    const key = pending.current.get(digest) ?? stored ?? crypto.randomUUID();
+    pending.current.set(digest, key);
+    if (persistent) {
+      try {
+        sessionStorage.setItem(index, key);
+      } catch {
+        /* Keep retrying within this page. */
+      }
+    }
+    const settled = () => {
+      pending.current.delete(digest);
+      if (persistent) {
+        try {
+          sessionStorage.removeItem(index);
+        } catch {
+          /* Storage unavailable. */
+        }
+      }
+    };
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const value = await api<{
+          code?: string;
+          expires?: number;
+          processed?: boolean;
+        }>(path, body, key);
+        settled();
+        return value;
+      } catch (err) {
+        if (err instanceof HttpError && err.status < 500) {
+          settled();
+          throw err;
+        }
+        if (attempt || path.startsWith("auth/"))
+          throw Error(
+            "Response interrupted. Retry the same submission to check whether it was saved.",
+          );
+      }
+    }
+  }
   const mutation = useMutation({
-    mutationFn: ({ path, body }: { path: string; body: unknown }) =>
-      api<{ code?: string; expires?: number }>(path, body),
+    mutationFn: submit,
     onSuccess: async (result, { path }) => {
       setError(undefined);
       if (path.startsWith("auth/")) {
@@ -142,9 +251,20 @@ export function Provider({
         });
       else {
         setDialog(null);
-        setSuccess("Changes saved");
+        setSuccess(
+          result.processed
+            ? "Already saved · records refreshed"
+            : "Changes saved",
+        );
       }
-      await cache.invalidateQueries();
+      await cache.invalidateQueries({
+        predicate: (q) =>
+          q.queryKey[0] === "records" ||
+          (!path.startsWith("notifications/") &&
+            ["recommendations", "history", "timeline"].includes(
+              String(q.queryKey[0]),
+            )),
+      });
     },
     onError: (err) => {
       if (err instanceof HttpError && err.status === 401) {
@@ -169,22 +289,39 @@ export function Provider({
         .querySelector("dialog [role=alert]")
         ?.scrollIntoView({ block: "nearest" });
   }, [error, dialog]);
+  const submitting = useRef(false);
   const busy = mutation.isPending;
   function open(title: string, content: ReactNode) {
     setError(undefined);
     setDialog({ title, content });
   }
   function send(path: string, body: unknown = {}, question?: string) {
-    if (busy || (question && !window.confirm(question))) return;
+    if (submitting.current || busy || (question && !window.confirm(question)))
+      return;
     setError(undefined);
     setSuccess("");
-    mutation.mutate({ path, body });
+    submitting.current = true;
+    mutation.mutate(
+      { path, body },
+      {
+        onSettled: () => {
+          submitting.current = false;
+        },
+      },
+    );
   }
   return (
     <Context.Provider value={{ user, data, open, send, busy }}>
       {error && !dialog && (
         <div className="toast">
-          <Failure error={error} />
+          <Failure
+            error={error}
+            retry={
+              error instanceof HttpError && error.status === 409
+                ? () => void cache.invalidateQueries({ queryKey: ["records"] })
+                : undefined
+            }
+          />
           <button onClick={() => setError(undefined)} aria-label="Dismiss">
             <X />
           </button>
@@ -207,7 +344,16 @@ export function Provider({
             }
           }}
         >
-          {error && <Failure error={error} />}
+          {error && (
+            <Failure
+              error={error}
+              retry={
+                error instanceof HttpError && error.status === 409
+                  ? () => void cache.invalidateQueries()
+                  : undefined
+              }
+            />
+          )}
           {dialog.content}
         </Modal>
       )}

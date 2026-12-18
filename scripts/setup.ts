@@ -39,7 +39,7 @@ try {
     );
     await setup(name, email, secret);
     console.log(
-      "Coordinator created. Sign in at your local Blanket Run workspace.",
+      "Coordinator created. Sign in at your local AidLoop workspace.",
     );
   }
 } catch (e) {

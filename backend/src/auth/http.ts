@@ -1,5 +1,5 @@
 import type { Request, Response, Express } from "express";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHmac } from "node:crypto";
 import { z } from "zod";
 import { login, password, type Role } from "../../../shared/model";
 import { config, cloud } from "../config";
@@ -31,14 +31,46 @@ const options = {
 };
 export const role = (req: Request, ...roles: Role[]) =>
   allowed(roles.includes(req.member.role));
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => [k, canonical(v)]),
+    );
+  return value;
+}
+function operationKey(req: Request) {
+  const id = req.member.id + "/" + z.uuid().parse(req.get("Idempotency-Key"));
+  const fingerprint = createHmac("sha256", process.env.OTP_KEY!)
+    .update(JSON.stringify([req.method, req.path, canonical(req.body)]))
+    .digest("hex");
+  return { id, fingerprint };
+}
+export async function replay(req: Request, res: Response) {
+  const { id, fingerprint } = operationKey(req);
+  const prior = await get("keys", id);
+  if (!prior) return false;
+  check(
+    prior.fingerprint === fingerprint,
+    "Operation key already used for a different request.",
+  );
+  check(!prior.invalidConfirmation, "Invalid confirmation code.", 400);
+  const code = req.path.endsWith("/generate-code");
+  res.status(409).json({
+    processed: true,
+    regenerate: code,
+    error: code
+      ? "Code issued. Generate a fresh code to replace the lost response."
+      : "Already processed. Refresh to see the saved changes.",
+  });
+  return true;
+}
 export function transaction(req: Request) {
   const tx = new Tx();
   tx.guard("users", req.member);
-  tx.put(
-    "keys",
-    row(req.member.id + "/" + z.uuid().parse(req.get("Idempotency-Key"))),
-    Math.floor(Date.now() / 1000) + 86400,
-  );
+  tx.bindOperation({ ...row(), ...operationKey(req) });
   return tx;
 }
 async function signIn(req: Request, res: Response) {
@@ -135,6 +167,7 @@ export function mountAuth(app: Express) {
       "Incorrect current password.",
       400,
     );
+    if (await replay(req, res)) return;
     const tx = transaction(req);
     tx.put("users", {
       ...req.member,

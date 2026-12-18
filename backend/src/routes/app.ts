@@ -34,22 +34,39 @@ export const errors: ErrorRequestHandler = (e, _req, res, _next) => {
   if (res.headersSent) return _next(e);
   if (e instanceof Problem) res.status(e.status).json({ error: e.message });
   else if (e instanceof z.ZodError)
-    res
-      .status(400)
-      .json({
-        error: e.issues
-          .map((i) => i.path.join(".") + " " + i.message)
-          .join(", "),
-      });
+    res.status(400).json({
+      error: e.issues
+        .map((i) => {
+          const names: Record<string, string> = {
+            contact: "Phone or email",
+            address: "Full address",
+            item: "Item",
+            items: "Item",
+            pickupAt: "Preferred pickup",
+            due: "Required by",
+            lines: "Supply",
+            pointId: "Receiving point",
+            shelterId: "Shelter",
+            area: "Area or locality",
+          };
+          const field = i.path
+            .map((p) =>
+              typeof p === "number"
+                ? String(p + 1)
+                : (names[String(p)] ?? String(p)),
+            )
+            .join(" ");
+          return (field ? field + " · " : "") + i.message;
+        })
+        .join(", "),
+    });
   else if (e.status === 400 || e.status === 413)
     res.status(e.status).json({ error: "Invalid or oversized JSON body." });
   else {
     console.error("Request failed", e.name, e.code, e.$metadata?.requestId);
-    res
-      .status(500)
-      .json({
-        error: "Request failed. Check database connectivity and retry.",
-      });
+    res.status(500).json({
+      error: "Request failed. Check database connectivity and retry.",
+    });
   }
 };
 mountAuth(app);

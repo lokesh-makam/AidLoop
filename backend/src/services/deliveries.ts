@@ -6,11 +6,27 @@ import {
   text,
   type Delivery,
   type Discrepancy,
+  receiptLimit,
+  reducing,
 } from "../../../shared/model";
 import { config } from "../config";
 import { check, allowed, Problem } from "../errors";
-import { get, must, row, rate, type Challenge } from "../repositories/store";
-import { Operation, coord, progress, requireState, sku } from "./operations";
+import {
+  get,
+  list,
+  must,
+  row,
+  rate,
+  type Challenge,
+} from "../repositories/store";
+import {
+  Operation,
+  coord,
+  progress,
+  requireState,
+  requireVersion,
+  sku,
+} from "./operations";
 export function digest(
   key: string,
   code: string,
@@ -41,9 +57,11 @@ async function issue(op: Operation, d: Delivery, body: unknown) {
   op.require("Shelter");
   allowed(d.shelterId === op.user.shelterId);
   requireState(d, "AWAITING_CONFIRMATION");
+  await op.active("shelters", d.shelterId);
+  const issuer = await must("users", op.user.id);
   await rate("issue" + d.id, 5, 600);
   const { received } = z
-    .object({ received: z.number().int().min(d.received).max(d.quantity) })
+    .object({ received: z.number().int().min(d.received).max(receiptLimit(d)) })
     .parse(body);
   const prior = await get("otp", d.id);
   let code: string;
@@ -62,6 +80,8 @@ async function issue(op: Operation, d: Delivery, body: unknown) {
       expires,
       received,
       attempts: 0,
+      issuer: issuer.id,
+      issuerEpoch: issuer.epoch,
       digest: digest(d.id, code, expires, received),
     },
     Math.ceil(expires / 1000) + 3600,
@@ -80,6 +100,16 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
     "Confirmation expired. Request a new code.",
     400,
   );
+  await op.active("shelters", d.shelterId);
+  if (c.issuer) {
+    const issuer = await must("users", c.issuer);
+    check(
+      issuer.active && issuer.epoch === c.issuerEpoch,
+      "Issuer changed. Request a fresh code.",
+      400,
+    );
+    op.tx.guard("users", issuer);
+  } else throw new Problem(400, "Legacy code. Request a fresh code.");
   check(c.attempts < 5, "Attempt limit reached. Regenerate code.", 429);
   if (!valid(c, code)) {
     op.tx.put(
@@ -87,7 +117,7 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
       { ...c, attempts: c.attempts + 1 },
       Math.ceil(c.expires / 1000) + 3600,
     );
-    await op.tx.commit();
+    await op.tx.commit("invalidConfirmation");
     throw new Problem(400, "Invalid confirmation code.");
   }
   op.tx.remove("otp", c);
@@ -95,7 +125,7 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
   requireState(a, "IN_TRANSIT");
   const request = await must("requests", a.requestId);
   const received = c.received - d.received;
-  check(received >= 0 && c.received <= a.quantity);
+  check(received >= 0 && c.received <= receiptLimit(d));
   if (received)
     await op.move(
       await op.stock(a.stockId),
@@ -111,26 +141,46 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
   request.committed -= received;
   a.delivered += received;
   progress(request);
-  const missing = d.quantity - d.received;
-  d.status = missing ? "DISCREPANCY_PENDING" : "DELIVERED";
-  if (missing) {
-    const issue: Discrepancy = {
-      ...row(),
-      deliveryId: d.id,
-      shelterId: d.shelterId,
-      ...sku(d),
-      quantity: missing,
-      status: "PENDING",
-    };
+  const missing = d.quantity - d.received - (d.writtenOff ?? 0);
+  const followup = d.followup;
+  delete d.followup;
+  d.status = missing
+    ? "DISCREPANCY_PENDING"
+    : d.writtenOff
+      ? "RESOLVED"
+      : "DELIVERED";
+  if (missing || followup) {
+    const issue: Discrepancy = followup
+      ? await must("discrepancies", followup.issueId)
+      : {
+          ...row(),
+          deliveryId: d.id,
+          shelterId: d.shelterId,
+          ...sku(d),
+          quantity: missing,
+          status: "PENDING",
+        };
+    if (followup) {
+      requireState(issue, "PENDING");
+      (issue.history ??= []).push({
+        actor: op.user.id,
+        at: new Date().toISOString(),
+        reason: "Verified subsequent receipt",
+        quantities: { delivered: received },
+      });
+    }
+    issue.remaining = missing;
+    if (!missing) issue.status = "RESOLVED";
     op.tx.put("discrepancies", issue);
     op.event(
       "discrepancies",
       issue,
-      missing + " units unreceived",
+      missing ? missing + " units unreceived" : "Subsequent receipt verified",
       coord,
       d.shelterId,
     );
-  } else a.status = "CLOSED";
+  }
+  if (!missing) a.status = "CLOSED";
   op.tx.put("allocations", a);
   op.tx.put("requests", request);
   op.event(
@@ -144,54 +194,106 @@ async function verify(op: Operation, d: Delivery, body: unknown) {
 }
 export async function resolve(op: Operation, key: string, body: unknown) {
   op.require(coord);
-  const { resolution, reason } = z
-    .object({
-      resolution: z.enum(["returned", "lost", "damaged", "redeliver"]),
+  const amount = z.number().int().nonnegative().max(1000000);
+  const { resolution, reason, quantities } = z
+    .strictObject({
+      version: z.number().int().optional(),
       reason: text,
+      resolution: z
+        .enum(["returned", "lost", "damaged", "redeliver"])
+        .optional(),
+      quantities: z
+        .strictObject({
+          returned: amount,
+          lost: amount,
+          damaged: amount,
+          redeliver: amount,
+        })
+        .optional(),
     })
     .parse(body);
   const issue = await must("discrepancies", key);
   requireState(issue, "PENDING");
+  if (quantities || issue.history?.length) requireVersion(issue, body);
+  check(!!resolution !== !!quantities, "Choose one resolution format.", 400);
   const d = await must("deliveries", issue.deliveryId);
   requireState(d, "DISCREPANCY_PENDING");
   const a = await must("allocations", d.allocationId);
   requireState(a, "IN_TRANSIT");
   const r = await must("requests", d.requestId);
-  check(issue.quantity === d.quantity - d.received);
-  if (resolution === "redeliver") {
-    d.status = "AWAITING_CONFIRMATION";
-  } else {
-    await op.move(
-      await op.stock(a.stockId),
-      "inTransit",
-      resolution === "returned" ? "quarantined" : resolution,
-      issue.quantity,
-      d.id,
-      reason,
-    );
-    r.committed -= issue.quantity;
-    a.status = "CLOSED";
-    d.status = resolution === "returned" ? "RETURNED" : "RESOLVED";
+  const remaining = issue.remaining ?? issue.quantity;
+  check(remaining === d.quantity - d.received - (d.writtenOff ?? 0));
+  const amounts = quantities ?? {
+    returned: 0,
+    lost: 0,
+    damaged: 0,
+    redeliver: 0,
+    [resolution!]: remaining,
+  };
+  const settled = amounts.returned + amounts.lost + amounts.damaged;
+  const total = settled + amounts.redeliver;
+  check(
+    total > 0 && total <= remaining,
+    "Enter quantities within the unresolved balance.",
+    400,
+  );
+  for (const kind of ["returned", "lost", "damaged"] as const) {
+    if (amounts[kind])
+      await op.move(
+        await op.stock(a.stockId),
+        "inTransit",
+        kind === "returned" ? "quarantined" : kind,
+        amounts[kind],
+        d.id,
+        reason,
+      );
+  }
+  if (settled) {
+    r.committed -= settled;
+    d.writtenOff = (d.writtenOff ?? 0) + settled;
+    a.writtenOff = (a.writtenOff ?? 0) + settled;
     progress(r);
-    op.tx.put("allocations", a);
     op.tx.put("requests", r);
   }
-  op.tx.put("deliveries", d);
-  op.tx.put("discrepancies", {
-    ...issue,
-    status: "RESOLVED",
-    resolution,
+  issue.remaining = remaining - settled;
+  if (!issue.remaining) {
+    a.status = "CLOSED";
+    issue.status = "RESOLVED";
+    const returned =
+      amounts.returned +
+      (issue.history ?? []).reduce(
+        (sum, h) => sum + (h.quantities.returned ?? 0),
+        0,
+      );
+    d.status = returned === issue.quantity ? "RETURNED" : "RESOLVED";
+  } else if (amounts.redeliver) {
+    d.status = "AWAITING_CONFIRMATION";
+    d.followup = { issueId: key, quantity: amounts.redeliver };
+  }
+  const summary = Object.entries(amounts)
+    .filter(([, n]) => n)
+    .map(([k, v]) => v + " " + k)
+    .join(", ");
+  issue.resolution = resolution ?? summary;
+  issue.reason = reason;
+  (issue.history ??= []).push({
+    actor: op.user.id,
+    at: new Date().toISOString(),
     reason,
+    quantities: amounts,
   });
+  op.tx.put("allocations", a);
+  op.tx.put("deliveries", d);
+  op.tx.put("discrepancies", issue);
   op.event(
     "deliveries",
     d,
-    "Discrepancy · " + resolution + " · " + reason,
+    "Discrepancy · " + summary,
     coord,
     d.volunteerId,
     d.shelterId,
   );
-  op.event("discrepancies", issue, "Resolved · " + resolution + " · " + reason);
+  op.event("discrepancies", issue, summary + " · " + reason);
   return key;
 }
 export async function deliveries(
@@ -207,8 +309,8 @@ export async function deliveries(
     requireState(a, "RESERVED");
     check(!a.deliveryId, "Delivery already exists.");
     const r = await must("requests", a.requestId);
-    check(!r.change, "Review pending change first.");
-    op.tx.guard("requests", r);
+    check(!reducing(r), "Review pending change first.");
+    op.tx.put("requests", r);
     await op.active("collection-points", a.pointId);
     await op.active("shelters", a.shelterId);
     const d: Delivery = {
@@ -264,13 +366,26 @@ export async function deliveries(
       volunteerId,
       d.shelterId,
     );
-  } else if (action === "claim" || action === "release")
+  } else if (action === "claim" || action === "release") {
     op.assignment("deliveries", d, action);
-  else if (action === "cancel") {
+    if (action === "claim") {
+      await op.active("collection-points", d.pointId);
+      await op.active("shelters", d.shelterId);
+      const request = await must("requests", d.requestId);
+      check(!reducing(request), "Requirement change pending.");
+      op.tx.guard("requests", request);
+    }
+  } else if (action === "cancel") {
     op.require(coord);
     requireState(d, "OPEN", "CLAIMED");
     const a = await must("allocations", d.allocationId);
     check(a.deliveryId === d.id);
+    const request = await must("requests", a.requestId);
+    check(
+      !reducing(request),
+      "Review pending reduction before cancelling the delivery.",
+    );
+    op.tx.put("requests", request);
     delete a.deliveryId;
     d.status = "CANCELLED";
     op.tx.put("allocations", a);
@@ -278,15 +393,24 @@ export async function deliveries(
   } else {
     op.assigned(d);
     if (action === "collect") {
+      z.strictObject({}).parse(body);
       requireState(d, "CLAIMED");
       const a = await must("allocations", d.allocationId);
       requireState(a, "RESERVED");
       check(a.deliveryId === key && d.quantity === a.quantity);
       const r = await must("requests", d.requestId);
-      check(!r.change, "Requirement change pending.");
-      op.tx.guard("requests", r);
+      check(!reducing(r), "Requirement change pending.");
+      op.tx.put("requests", r);
+      await op.revise();
       await op.active("collection-points", d.pointId);
       await op.active("shelters", d.shelterId);
+
+      check(
+        (await list("users")).some(
+          (u) => u.active && u.shelterId === d.shelterId,
+        ),
+        "Activate a shelter representative before collection.",
+      );
       await op.move(
         await op.stock(a.stockId),
         "reserved",

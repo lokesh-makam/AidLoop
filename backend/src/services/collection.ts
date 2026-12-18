@@ -10,12 +10,49 @@ import {
   id,
   type Pickup,
   type Line,
+  conditions,
+  responsibilities,
+  type Inspection,
 } from "../../../shared/model";
 import { addUser } from "../auth/password";
 import { cloud } from "../config";
 import { check, Problem } from "../errors";
 import { must, row, list } from "../repositories/store";
-import { Operation, coord, requireState, stockId } from "./operations";
+import {
+  Operation,
+  coord,
+  requireState,
+  requireVersion,
+  stockId,
+} from "./operations";
+async function safeClosure(
+  op: Operation,
+  kind: "users" | "collection-points" | "shelters",
+  key: string,
+) {
+  await op.revise();
+  const [users, deliveries, pickups, requests, allocations, discrepancies] =
+    await Promise.all([
+      list("users"),
+      list("deliveries"),
+      list("pickups"),
+      list("requests"),
+      list("allocations"),
+      list("discrepancies"),
+    ]);
+  const summary = responsibilities(kind, key, {
+    users,
+    deliveries,
+    pickups,
+    requests,
+    allocations,
+    discrepancies,
+  });
+  check(
+    !summary.blocked,
+    "Release assignments, transfer custody or resolve inspections and in-transit supplies before deactivation.",
+  );
+}
 export async function directory(
   op: Operation,
   resource: "users" | "shelters" | "collection-points",
@@ -47,7 +84,9 @@ export async function directory(
     }
     const m = await must("users", key);
     check(m.role !== coord, "Coordinator cannot be deactivated.");
+    requireVersion(m, body);
     m.active = z.object({ active: z.boolean() }).parse(body).active;
+    if (!m.active) await safeClosure(op, resource, key);
     m.epoch++;
     op.tx.put("users", m);
     op.event(
@@ -66,6 +105,22 @@ export async function directory(
   );
   await op.revise();
   const prior = key ? await must(resource, key) : row();
+  if (key) {
+    requireVersion(prior, body);
+    if (!input.active) await safeClosure(op, resource, key);
+  }
+  const normalized = (p: { name: string; city: string; address: string }) =>
+    JSON.stringify(
+      [p.name, p.city, p.address].map((s) =>
+        s.trim().toLowerCase().replace(/\s+/g, " "),
+      ),
+    );
+  check(
+    !(await list(resource)).some(
+      (p) => p.id !== key && normalized(p) === normalized(input),
+    ),
+    "This location is already registered.",
+  );
   const record = {
     ...prior,
     ...input,
@@ -89,7 +144,16 @@ export async function pickups(
     op.event("pickups", p, "Donation registered");
   } else {
     p = await must("pickups", key);
-    if (action === "collect") {
+    if (action === "edit") {
+      op.require(coord);
+      requireState(p, "OPEN");
+      const { version } = z
+        .object({ version: z.number().int().positive() })
+        .parse(body);
+      check(p.version === version, "Donation changed. Refresh before editing.");
+      Object.assign(p, donation.parse(body));
+      op.event("pickups", p, "Donation updated");
+    } else if (action === "collect") {
       op.assigned(p);
       requireState(p, "CLAIMED");
       const { lines } = z
@@ -97,6 +161,7 @@ export async function pickups(
         .parse(body);
       for (const group of new Set(lines.map((l) => l.pointId)))
         await op.active("collection-points", group);
+      await op.revise();
       p.lines = lines;
       p.status = "COLLECTED";
       delete p.expires;
@@ -109,30 +174,79 @@ export async function pickups(
     } else if (action === "inspect") {
       op.require(coord);
       requireState(p, "INSPECTION_PENDING");
+      const amount = z.number().int().min(0).max(1000000);
       const input = z
-        .object({ conditions: z.array(line.shape.condition).optional() })
+        .strictObject({
+          conditions: z.array(line.shape.condition).optional(),
+          inspection: z
+            .array(
+              z.strictObject({
+                quantity: amount,
+                reason: text.optional(),
+                counts: z.record(z.enum(conditions), amount),
+              }),
+            )
+            .optional(),
+        })
         .parse(body);
+      const lines = p.lines!;
       check(
-        !input.conditions || input.conditions.length === p.lines!.length,
+        !(input.inspection && input.conditions) &&
+          (!input.conditions || input.conditions.length === lines.length) &&
+          (!input.inspection || input.inspection.length === lines.length),
         "Review all lines.",
         400,
       );
-      for (const [i, l] of p.lines!.entries()) {
-        if (input.conditions && l.condition !== input.conditions[i]) {
-          op.event(
-            "pickups",
-            p,
-            "Line " +
+      p.inspection = [];
+      const adjustments: string[] = [];
+      for (const [i, l] of lines.entries()) {
+        const chosen = input.conditions?.[i] ?? l.condition;
+        const breakdown: Inspection = input.inspection?.[i] ?? {
+          quantity: l.quantity,
+          counts: {
+            New: 0,
+            Good: 0,
+            "Needs cleaning": 0,
+            Damaged: 0,
+            [chosen]: l.quantity,
+          },
+        };
+        const { quantity, counts, reason } = breakdown;
+        check(
+          conditions.reduce((n, c) => n + counts[c], 0) === quantity,
+          "Classify exactly the physical count for item " + (i + 1) + ".",
+          400,
+        );
+        check(
+          quantity === l.quantity || reason,
+          "Enter a reason for the corrected physical count.",
+          400,
+        );
+        if (quantity !== l.quantity || counts[l.condition] !== l.quantity)
+          adjustments.push(
+            "Item " +
               (i + 1) +
-              " condition changed from " +
-              l.condition +
-              " to " +
-              input.conditions[i],
+              " · " +
+              l.quantity +
+              " reported, " +
+              quantity +
+              " inspected" +
+              (reason ? " · " + reason : ""),
           );
-          l.condition = input.conditions[i];
-        }
-        await inspect(op, p.id, l);
+        p.inspection.push(breakdown);
+        for (const [condition, n] of [
+          ["Good", counts.New + counts.Good],
+          ["Needs cleaning", counts["Needs cleaning"]],
+          ["Damaged", counts.Damaged],
+        ] as const)
+          if (n) await inspect(op, p.id, { ...l, condition, quantity: n });
       }
+      if (adjustments.length)
+        op.event(
+          "pickups",
+          p,
+          "Inspection adjusted · " + adjustments.join(" / "),
+        );
       p.status = "COMPLETED";
       op.event("pickups", p, "Collection inspected", coord, p.volunteerId);
     } else if (action === "cancel") {

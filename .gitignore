@@ -8,4 +8,9 @@ test-results/
 *.log
 .DS_Store
 *.db*
+*.sqlite*
+*.pem
+*.key
+*.zip
+__MACOSX/
 .data/
