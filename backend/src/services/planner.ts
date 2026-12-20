@@ -37,6 +37,26 @@ export function plan(
   revision: number,
   allocations: Allocation[] = [],
 ): Proposal[] {
+  const ranked = rank(
+    needs,
+    inventory,
+    points,
+    shelters,
+    revision,
+    allocations,
+  );
+  addSplits(ranked, inventory, points, shelters, revision, allocations);
+  return ranked;
+}
+
+function rank(
+  needs: Need[],
+  inventory: Stock[],
+  points: Place[],
+  shelters: Place[],
+  revision: number,
+  allocations: Allocation[],
+) {
   const stock = inventory.map((s) => ({ ...s }));
   const queue = needs
     .filter(
@@ -53,7 +73,7 @@ export function plan(
         a.createdAt.localeCompare(b.createdAt) ||
         a.id.localeCompare(b.id),
     );
-  return queue.map((need) => {
+  return queue.map((need): Proposal => {
     const destination = shelters.find((s) => s.id === need.shelterId)!;
     const candidates = stock.flatMap((s) => {
       const point = points.find((p) => p.id === s.pointId && p.active);
@@ -155,4 +175,86 @@ export function match(proposals: Proposal[], token: string) {
     "Proposal expired. Generate a new recommendation.",
   );
   return proposal;
+}
+
+// Only the highest outstanding priority for an exact item may share its stock.
+// Eight source lines keep guards, movement, audit and notification writes within
+// a single transaction even when every line has its own request and warehouse.
+const splitLimit = 8;
+function addSplits(
+  ranked: Proposal[],
+  inventory: Stock[],
+  points: Place[],
+  shelters: Place[],
+  revision: number,
+  allocations: Allocation[],
+) {
+  const groups = new Map<string, Proposal[]>();
+  for (const p of ranked) {
+    if (p.declined) continue;
+    const r = p.need;
+    const key = JSON.stringify([r.category, r.size, r.supply]);
+    const group = groups.get(key);
+    if (!group) groups.set(key, [p]);
+    else if (group[0].need.priority === r.priority) group.push(p);
+  }
+  for (const group of groups.values()) {
+    if (
+      group.length < 2 ||
+      group.length > splitLimit ||
+      group.some((p) => p.deferred)
+    )
+      continue;
+    const available = group[0].eligible!.reduce((n, s) => n + s.available, 0);
+    const total = group.reduce((n, p) => n + unallocated(p.need), 0);
+    if (!available || available >= total) continue;
+
+    // Apportion by shelter before filling its requests in deadline order.
+    // Largest remainder preserves whole units. Stable ties follow the ranked queue.
+    const gaps = new Map<string, number>();
+    for (const { need: r } of group)
+      gaps.set(r.shelterId, (gaps.get(r.shelterId) ?? 0) + unallocated(r));
+    if (gaps.size < 2) continue;
+    const shares = [...gaps]
+      .map(([id, gap]) => ({
+        id,
+        units: Math.floor((available * gap) / total),
+        remainder: (available * gap) % total,
+      }))
+      .sort((a, b) => b.remainder - a.remainder);
+    const extra = available - shares.reduce((n, s) => n + s.units, 0);
+    const left = new Map(
+      shares.map((s, i) => [s.id, s.units + Number(i < extra)]),
+    );
+    const capped = group.map(({ need: r }) => {
+      const quota = left.get(r.shelterId)!;
+      const units = Math.min(quota, unallocated(r));
+      left.set(r.shelterId, quota - units);
+      return { ...r, quantity: r.committed + r.delivered + units };
+    });
+    const split = rank(
+      capped,
+      inventory,
+      points,
+      shelters,
+      revision,
+      allocations,
+    );
+    if (
+      split.some((p) => p.deferred || p.shortage) ||
+      split.reduce((n, p) => n + p.sources.length, 0) > splitLimit
+    )
+      continue;
+    const lines = group.map((p) => ({
+      requestId: p.need.id,
+      sources: split.find((s) => s.need.id === p.need.id)?.sources ?? [],
+    }));
+    const units = (p: Pick<Proposal, "sources">) =>
+      p.sources.reduce((n, s) => n + s.quantity, 0);
+    if (lines.every((l, i) => units(l) === units(group[i]))) continue;
+    group[0].split = {
+      lines,
+      token: sha(JSON.stringify(["split", group.map((p) => p.token), lines])),
+    };
+  }
 }

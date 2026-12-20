@@ -8,6 +8,7 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { TransactionCanceledException } from "@aws-sdk/client-dynamodb";
 import { randomUUID, createHash } from "node:crypto";
+import { publish, subscribe } from "./updates";
 import { db } from "../database/db";
 import { table as TableName } from "../config";
 import { check, Problem } from "../errors";
@@ -199,7 +200,14 @@ function indexes(kind: Kind, r: Row) {
       .join("#"),
   };
 }
+export function onUpdates(audiences: string[], notify: () => void) {
+  return subscribe(
+    audiences.map((id) => partition("updates/" + id)),
+    notify,
+  );
+}
 export class Tx {
+  private updates = new Set<string>();
   private ops = new Map<string, Write>();
   private operation?: Tables["keys"];
   result(id: string) {
@@ -229,6 +237,19 @@ export class Tx {
       });
   }
   put<K extends Kind>(kind: K, r: Tables[K], ttl?: number) {
+    const hint = (id: string) => this.updates.add(partition("updates/" + id));
+    if (kind === "notifications" && "audience" in r && r.audience)
+      hint(r.audience);
+    if (kind === "audit") hint("Coordinator");
+    if (kind === "users") hint(r.id);
+    if (
+      kind === "pickups" ||
+      kind === "deliveries" ||
+      kind === "collection-points"
+    )
+      hint("Volunteer");
+    if ("shelterId" in r && r.shelterId) hint(r.shelterId);
+    if ("donorId" in r && r.donorId) hint(r.donorId);
     const value = { ...r, version: r.version + 1, updatedAt: now() };
     this.ops.set(kind + "/" + r.id, {
       Put: {
@@ -298,6 +319,7 @@ export class Tx {
       }
       throw e;
     }
+    publish(this.updates);
   }
 }
 export async function rate(scope: string, limit: number, seconds: number) {

@@ -18,7 +18,7 @@ import {
 import { addUser } from "../auth/password";
 import { cloud } from "../config";
 import { check, Problem } from "../errors";
-import { must, row, list } from "../repositories/store";
+import { must, row, list, now } from "../repositories/store";
 import {
   Operation,
   coord,
@@ -191,6 +191,24 @@ export async function pickups(
       check(p.version === version, "Donation changed. Refresh before editing.");
       Object.assign(p, donation.parse(body));
       op.event(resource, p, "Donation updated");
+    } else if (action === "request-point" && !receipt) {
+      op.assigned(p);
+      requireState(p, "CLAIMED");
+      requireVersion(p, body);
+      check(!p.pointRequestedAt, "The coordinator has already been notified.");
+      check(
+        !(await list("collection-points")).some((point) => point.active),
+        "A receiving point is now available. Refresh to record collection.",
+      );
+      p.pointRequestedAt = now();
+      op.event(
+        "pickups",
+        p,
+        "Pickup blocked · activate a receiving point",
+        coord,
+      );
+      op.tx.put("pickups", p);
+      return p.id;
     } else if (action === "collect") {
       op.assigned(p);
       requireState(p, "CLAIMED");
@@ -292,7 +310,10 @@ export async function pickups(
       requireState(p, "OPEN", "CLAIMED");
       p.status = "CANCELLED";
       op.event(resource, p, "Pickup cancelled", p.volunteerId);
-    } else op.assignment("pickups", p, action ?? "");
+    } else {
+      op.assignment("pickups", p, action ?? "");
+      delete p.pointRequestedAt;
+    }
   }
   if (p.offerId) await syncPickup(op, p, action);
   op.tx.put(resource, p);

@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 164" fill="none">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#aecec5"/><stop offset="1" stop-color="#f6eccf"/>
+    </linearGradient>
+    <g id="pine">
+      <path d="M-2 0h4v-26h-4z" fill="#284c42"/>
+      <path d="M0-76 -15-46 -9-47 -21-28 -13-29 -26-9Q0-4 26-9L13-29 21-28 9-47 15-46Z" fill="currentColor"/>
+      <path d="M0-77 -12-52 -3-56 0-54 5-58 12-52Z" fill="#f9faf1"/>
+    </g>
+    <g id="wheel">
+      <circle r="9" fill="#133d35"/><circle r="4" fill="#fff2cd"/>
+    </g>
+    <path id="star" d="M0-5V5M-4.3-2.5 4.3 2.5M-4.3 2.5 4.3-2.5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h560v164H0z"/>
+  <circle cx="332" cy="51" r="33" fill="#ffda90"/>
+  <path d="M0 92 118 16 176 55 217 32 300 83 445 35 560 85V135H0Z" fill="#80afa6"/>
+  <path d="M69 48 118 16 159 44 134 36 127 42 112 34 98 44 97 39ZM183 51 217 32 252 54 222 45 215 49 208 44Z" fill="#f6faf2"/>
+  <path d="M0 75Q156 40 292 99Q408 63 560 71V154H0" fill="#679589"/>
+  <g color="#467869">
+    <use href="#pine" transform="translate(11 100) scale(.75)"/>
+    <use href="#pine" transform="translate(88 103) scale(.67)"/>
+    <use href="#pine" transform="translate(125 112) scale(.86)"/>
+    <use href="#pine" transform="translate(156 104) scale(.54)"/>
+    <use href="#pine" transform="translate(357 112) scale(.88)"/>
+    <use href="#pine" transform="translate(496 106) scale(1.15)"/>
+  </g>
+  <path d="M0 101Q98 71 237 108Q404 79 560 99V164H0" fill="#e5f1e9"/>
+  <path d="M0 130Q91 107 309 137T560 118V164H0" fill="#fafbf5"/>
+  <g color="#185341">
+    <use href="#pine" transform="translate(52 130) scale(1.49)"/>
+    <use href="#pine" transform="translate(100 135) scale(.83)"/>
+    <use href="#pine" transform="translate(333 117) scale(.61)"/>
+    <use href="#pine" transform="translate(530 132) scale(1.4)"/>
+  </g>
+  <path d="M394 101V64L422 35H463L490 70V101" fill="#33705a"/>
+  <path d="M438 34V19H449V41M386 69 421 31H464L497 69H445L421 44 398 69Z" fill="#163f34"/>
+  <path d="M386 66 419 29H465L495 64H449L421 34 390 68" fill="#fafbf5"/>
+  <path d="M409 101V78H426V101M454 79H476V91H454M414 57H425V68H414" fill="#ffc470"/>
+  <path d="M465 79V91" stroke="#185341" stroke-width="2"/>
+  <path d="M444 14Q460 9 481 13" stroke="#fff" stroke-linecap="round" stroke-width="6" opacity=".6"/>
+  <path d="M282 128Q335 150 390 121L417 106" stroke="#72988a" stroke-width="2.6" stroke-dasharray="4 7" stroke-linecap="round"/>
+  <g transform="translate(179 80)">
+    <ellipse cx="48" cy="52" rx="64" ry="5" fill="#c4dbd2"/>
+    <rect width="68" height="42" rx="5" fill="#19503e"/>
+    <path d="M70 10H86L99 27V44H70" fill="#eea141"/>
+    <path d="M74 14H84L94 27H74" fill="#244d43"/>
+    <path d="M2 44H100" stroke="#173f35" stroke-width="5" stroke-linecap="round"/>
+    <path d="M95 34H100" stroke="#fff9c6" stroke-width="4"/>
+    <path d="M22 16 34 10 46 16 34 22Z" fill="#ffc475"/>
+    <path d="M22 21 34 27 46 21M22 26 34 32 46 26" stroke="#fff9ed" stroke-width="2.5" stroke-linejoin="round"/>
+    <use href="#wheel" x="17" y="45"/><use href="#wheel" x="82" y="45"/>
+  </g>
+  <g opacity=".85">
+    <use href="#star" x="16" y="22"/><use href="#star" x="172" y="20"/>
+    <use href="#star" x="279" y="48"/><use href="#star" x="512" y="35"/>
+    <use href="#star" x="379" y="23"/><use href="#star" x="472" y="126"/>
+  </g>
+</svg>

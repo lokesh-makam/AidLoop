@@ -200,6 +200,7 @@ export type Pickup = Task &
     offerId?: string;
     pointId?: string;
     receipt?: boolean;
+    pointRequestedAt?: string;
     pickupAt: string;
     items: Item[];
     lines?: Line[];
@@ -397,15 +398,21 @@ export type Notice = Row & {
   audience: string;
   read?: boolean;
 };
+export type ReservationSource = {
+  stockId: string;
+  pointId: string;
+  quantity: number;
+  reason: string;
+};
+export type SplitPlan = {
+  token: string;
+  lines: { requestId: string; sources: ReservationSource[] }[];
+};
 export type Proposal = {
+  split?: SplitPlan;
   need: Need;
   eligible?: { pointId: string; available: number; km?: number }[];
-  sources: {
-    stockId: string;
-    pointId: string;
-    quantity: number;
-    reason: string;
-  }[];
+  sources: ReservationSource[];
   shortage: number;
   deferred: number;
   slots: number;

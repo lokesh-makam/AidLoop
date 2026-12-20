@@ -11,7 +11,9 @@ import {
 import { Applications, Settings, TeamLinks } from "./People";
 import { home, useProfile } from "./Public";
 import { TaskActions } from "./Actions";
-import { useSearchParams } from "react-router-dom";
+import { Assignments } from "./Assignments";
+import { Updates } from "./Updates";
+import { Coverage, CompareSplit } from "./Distribution";
 import { useState, useRef, useEffect } from "react";
 import { Link, NavLink, Route, Routes, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -259,6 +261,7 @@ function Dashboard() {
   }
   return (
     <div className="stack">
+      {!volunteer && <Coverage needs={needs} plans={plans.data ?? []} />}
       {coordinator ? (
         <Attention
           plans={plans.data ?? []}
@@ -370,6 +373,7 @@ function Recommendations() {
   const q = useQuery({
     queryKey: ["recommendations"],
     queryFn: () => api<Proposal[]>("allocations/recommend"),
+    refetchInterval: 20000,
   });
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   if (!q.data) return <p>Checking stock…</p>;
@@ -379,6 +383,12 @@ function Recommendations() {
         Ranked by priority, deadline and submission time. Stock is reserved only
         on approval.
       </p>
+      {q.data.map(
+        (p) =>
+          p.split && (
+            <CompareSplit key={p.need.id} split={p.split} plans={q.data!} />
+          ),
+      )}
       {data.allocations
         .filter((a) => a.status === "RESERVED" && !a.deliveryId)
         .map((a) => (
@@ -845,6 +855,7 @@ export function Shell() {
             {drawer ? <X /> : <Menu />}
           </button>
           <span>{user.role} workspace</span>
+          <Updates />
           <Link to="/notifications" aria-label="Notifications">
             <Bell />
             {count || ""}
@@ -918,7 +929,9 @@ function Attention({ plans, pending }: { plans: Proposal[]; pending: number }) {
       )}
       {!d["collection-points"].some((p) => p.active) && (
         <Link to="/collection-points">
-          Add an active receiving point before volunteers collect supplies →
+          {d.pickups.some((p) => p.status === "CLAIMED" && p.pointRequestedAt)
+            ? "A volunteer is waiting. Activate a receiving point →"
+            : "Add an active receiving point before volunteers collect supplies →"}
         </Link>
       )}
       {items
@@ -934,120 +947,6 @@ function Attention({ plans, pending }: { plans: Proposal[]; pending: number }) {
         !!d["collection-points"].some((p) => p.active) && (
           <p>No urgent actions.</p>
         )}
-    </section>
-  );
-}
-function Assignments() {
-  const { data, user } = useApp(),
-    [params, set] = useSearchParams();
-  const filter = (k: string) => params.get(k) ?? "";
-  const change = (k: string, v: string) => {
-    params.set(k, v);
-    set(params, { replace: true });
-  };
-  const rows = [...data.pickups, ...data.deliveries]
-    .map((t) => {
-      const pickup = "items" in t,
-        area = pickup
-          ? [t.area, t.city].join(" ")
-          : [
-              data["collection-points"].find((p) => p.id === t.pointId)?.city,
-              data.shelters.find((p) => p.id === t.shelterId)?.city,
-            ].join(" → ");
-      return {
-        t,
-        area,
-        kind: pickup ? "Pickup" : "Delivery",
-        deadline: pickup ? t.pickupAt : t.due,
-        group: finished(t)
-          ? "Completed"
-          : t.volunteerId === user.id
-            ? "Mine"
-            : "Available",
-      };
-    })
-    .filter(
-      (r) =>
-        (!filter("kind") || filter("kind") === r.kind) &&
-        (!filter("before") || r.deadline.slice(0, 10) <= filter("before")) &&
-        r.area.toLowerCase().includes(filter("area").toLowerCase()),
-    )
-    .sort((a, b) => a.deadline.localeCompare(b.deadline));
-  return (
-    <section className="stack">
-      <h2>Assignments</h2>
-      <div className="toolbar">
-        <input
-          aria-label="Area"
-          placeholder="Filter by area"
-          value={filter("area")}
-          onChange={(e) => change("area", e.target.value)}
-        />
-        <select
-          aria-label="Assignment type"
-          value={filter("kind")}
-          onChange={(e) => change("kind", e.target.value)}
-        >
-          <option value="">All tasks</option>
-          <option>Pickup</option>
-          <option>Delivery</option>
-        </select>
-        <select
-          aria-label="Assignment status"
-          value={filter("group")}
-          onChange={(e) => change("group", e.target.value)}
-        >
-          <option value="">Active and available</option>
-          <option>Mine</option>
-          <option>Available</option>
-          <option>Completed</option>
-        </select>
-        <label>
-          Due by
-          <input
-            type="date"
-            value={filter("before")}
-            onChange={(e) => change("before", e.target.value)}
-          />
-        </label>
-      </div>
-      {(filter("group") ? [filter("group")] : ["Mine", "Available"]).map(
-        (g) => (
-          <div className="panel block stack" key={g}>
-            <h2>{g === "Mine" ? "My active work" : g}</h2>
-            {!rows.some((r) => r.group === g) && (
-              <p>No matching assignments.</p>
-            )}
-            {rows
-              .filter((r) => r.group === g)
-              .slice(0, 6)
-              .map(({ t, area, kind, deadline }) => (
-                <article className="stack" key={t.id}>
-                  <Link
-                    to={("items" in t ? "/pickups/" : "/deliveries/") + t.id}
-                  >
-                    {kind} · {ref(t.id)} · {area} · {date(deadline)}
-                  </Link>
-                  <p>
-                    {t.status.replaceAll("_", " ").toLowerCase()}{" "}
-                    {t.status === "CLAIMED" &&
-                      t.expires &&
-                      " · " +
-                        Math.max(
-                          0,
-                          Math.ceil((t.expires - Date.now()) / 60000),
-                        ) +
-                        " min left"}{" "}
-                    {t.notes}
-                  </p>
-                  <div className="actions">
-                    <TaskActions task={t} />
-                  </div>
-                </article>
-              ))}
-          </div>
-        ),
-      )}
     </section>
   );
 }

@@ -1,11 +1,12 @@
 import type { Express } from "express";
 import { z } from "zod";
-import { list, must } from "../repositories/store";
+import { cloud } from "../config";
+import { list, must, onUpdates } from "../repositories/store";
 import { tracking, legacy } from "../services/batches";
 
 import { role } from "../auth/http";
 import { allowed, check } from "../errors";
-import { resource, snapshot, view } from "../services/views";
+import { audiences, resource, snapshot, view } from "../services/views";
 export function mountRead(app: Express) {
   app.get("/api/batches/:id", async (req, res) => {
     role(req, "Coordinator");
@@ -39,8 +40,26 @@ export function mountRead(app: Express) {
     res.json(offers.sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
   });
   app.get("/api/dashboard", async (req, res) => {
-    res.json(await snapshot(req.member));
+    res.json({ ...(await snapshot(req.member)), liveUpdates: !cloud });
   });
+  if (!cloud)
+    app.get("/api/updates", (req, res) => {
+      res.set({
+        "Content-Type": "text/event-stream",
+        "X-Accel-Buffering": "no",
+      });
+      res.write("retry: 1500\n: connected\n\n");
+      const unsubscribe = onUpdates(audiences(req.member), () => {
+        if (!res.destroyed && !res.writableEnded)
+          res.write("data: refresh\n\n");
+      });
+      // Reconnect through the session and approval checks at least every minute.
+      const expiry = setTimeout(() => res.end(), 60000);
+      res.on("close", () => {
+        clearTimeout(expiry);
+        unsubscribe();
+      });
+    });
   app.get("/api/deliveries/:id/timeline", async (req, res) => {
     const d = (await view(req.member, "deliveries")).find(
       (r) => r.id === req.params.id,

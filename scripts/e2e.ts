@@ -5,15 +5,17 @@ import { existsSync } from "node:fs";
 import { workflow } from "../e2e/workflow";
 const mode = process.argv[2];
 process.env.WEB_PORT =
-  mode === "public"
-    ? "15178"
-    : mode === "review"
-      ? "15177"
-      : mode === "scale"
-        ? "15174"
-        : mode === "ui"
-          ? "15175"
-          : "15173";
+  mode === "live"
+    ? "15179"
+    : mode === "public"
+      ? "15178"
+      : mode === "review"
+        ? "15177"
+        : mode === "scale"
+          ? "15174"
+          : mode === "ui"
+            ? "15175"
+            : "15173";
 const f = await fixture();
 try {
   process.env.PORT = new URL(f.url).port;
@@ -29,7 +31,8 @@ try {
         : undefined,
     });
     try {
-      if (mode === "public")
+      if (mode === "live") await (await import("../e2e/live")).live(browser, f);
+      else if (mode === "public")
         await (await import("../e2e/public")).publicJourney(browser, f);
       else if (mode === "scale")
         await (await import("../e2e/scale")).scale(browser, f);

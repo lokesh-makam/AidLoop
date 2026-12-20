@@ -22,6 +22,7 @@ import {
   profiles,
   newPassword,
   remaining,
+  priorities,
   label,
   type User,
   type Campaign,
@@ -78,18 +79,51 @@ export const useNeeds = (id = "") =>
 export function Needs({
   id = "",
   compact = false,
+  limit = 3,
   user,
 }: {
   id?: string;
   compact?: boolean;
+  limit?: number;
   user?: User | null;
 }) {
+  const [search, setSearch] = useState("");
   const q = useNeeds(id),
     org = useProfile();
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   if (!q.data) return <p>Checking current needs…</p>;
+  const visible = q.data
+    .filter((c) =>
+      [c.area, c.title, label(c)]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
+    )
+    .sort(
+      (a, b) =>
+        Number(!remaining(a)) - Number(!remaining(b)) ||
+        priorities.indexOf(a.priority) - priorities.indexOf(b.priority) ||
+        a.due.localeCompare(b.due),
+    );
   return (
     <section className="panel needs">
+      {!compact && !id && !!q.data.length && (
+        <div className="need-search">
+          <label>
+            Find a need
+            <input
+              type="search"
+              placeholder="Area, supply or size"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </label>
+          <span role="status">
+            {visible.length} {visible.length === 1 ? "match" : "matches"}
+          </span>
+          {search && <button onClick={() => setSearch("")}>Clear</button>}
+        </div>
+      )}
       {compact && (
         <div className="heading">
           <h2>Current needs</h2>
@@ -112,7 +146,7 @@ export function Needs({
           )}
         </div>
       )}
-      {q.data.slice(0, compact ? 3 : undefined).map((c) => (
+      {visible.slice(0, compact ? limit : undefined).map((c) => (
         <article key={c.id} className="stack">
           <div className="actions">
             <span className={"status " + c.priority}>{c.priority}</span>
@@ -142,7 +176,7 @@ export function Needs({
               <br />
               Updated {date(c.updatedAt)}
             </small>
-            {(!user || user.role === "Donor") && (
+            {remaining(c) > 0 && (!user || user.role === "Donor") && (
               <Link className="button primary" to={"/donate?need=" + c.id}>
                 Donate <ArrowRight />
               </Link>
@@ -204,10 +238,15 @@ function Welcome({ user }: { user: User | null }) {
             <MapPin />
             {p ? [p.name, p.city].join(" · ") : "Community relief"}
           </div>
-          <h1>Help supplies reach the people who need them.</h1>
+          <h1>
+            Give warmth.
+            <br />
+            <span>Follow its journey.</span>
+          </h1>
           <p>
-            We collect and inspect donated supplies, match them to shelter
-            requests and verify each delivery.
+            Donate blankets, jackets and winter essentials. See what volunteers
+            collect, what passes inspection and how much a shelter confirms
+            receiving.
           </p>
           <div className="actions">
             <Link className="button primary" to="/needs">
@@ -218,11 +257,13 @@ function Welcome({ user }: { user: User | null }) {
             </Link>
           </div>
           <div className="actions">
-            <Link to="/register/shelter">Request supplies for a shelter</Link> ·{" "}
-            <Link to="/demo">Explore demo</Link>
+            <Link to="/register/shelter">Request supplies for a shelter →</Link>
           </div>
         </div>
-        <Needs compact user={user} />
+        <div className="winter-card">
+          <img src="/winter-route.svg" width="560" height="164" alt="" />
+          <Needs compact limit={1} user={user} />
+        </div>
       </section>
       {org.error && <Failure error={org.error} retry={org.refetch} />}
       {i && (

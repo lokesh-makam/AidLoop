@@ -8,7 +8,7 @@ const summaries = {
     "Offer supplies and follow their journey from collection to distribution.",
   Volunteer: "Claim pickups, collect donations and complete deliveries.",
   Coordinator:
-    "Review donations, manage warehouses, allocate supplies and coordinate deliveries.",
+    "Compare two ways to divide 12 gloves between shelters requesting 24. Review the split before reserving stock.",
   Shelter: "Request essential supplies and verify incoming deliveries.",
 };
 function useDemo() {

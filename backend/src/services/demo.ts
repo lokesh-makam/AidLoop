@@ -54,7 +54,7 @@ async function seed() {
   );
   for (const p of points) tx.put("collection-points", p);
   for (const s of shelters) tx.put("shelters", s);
-  function person(role: Role, name: string) {
+  function person(role: Role, name: string, shelter = shelters[0]) {
     const user = {
       ...row(),
       name,
@@ -62,7 +62,7 @@ async function seed() {
       active: true,
       epoch: 1,
       email: name.toLowerCase() + "@example.org",
-      shelterId: role === "Shelter" ? shelters[0].id : undefined,
+      shelterId: role === "Shelter" ? shelter.id : undefined,
       profile:
         role === "Donor"
           ? { name, phone: "+12025550122", city, locality: "Park" }
@@ -77,6 +77,10 @@ async function seed() {
     d = person("Donor", "Kai");
   for (const name of ["Ben", "Mira", "Jo", "Ari"]) person("Volunteer", name);
   person("Donor", "Maya");
+  const neighbors = [
+    person("Shelter", "Eli", shelters[1]),
+    person("Shelter", "Sam", shelters[2]),
+  ];
   tx.put("organisation", {
     ...row("profile"),
     name: "Northport Winter Relief",
@@ -186,6 +190,18 @@ async function seed() {
         deliveries(op, created, "confirm", { code: result.code }),
       );
     }
+  }
+  // Independent of the guided blanket journey. Twelve gloves remain for two shelters.
+  for (const [i, rep] of neighbors.entries()) {
+    const id = await run(rep, (op) =>
+      requests(op, undefined, undefined, {
+        category: "Gloves",
+        priority: "High",
+        quantity: i ? 10 : 14,
+        due: future(i + 1),
+      }),
+    );
+    await run(c, (op) => requests(op, id, "approve", { version: 1 }));
   }
   return {
     identities: {

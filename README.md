@@ -42,6 +42,8 @@ Sign in at [Coordinator login](http://localhost:5173/admin/login) and complete *
 
 Open [Explore demo](http://localhost:5173/demo) in its own browser profile. No credentials are required. Starting the tour replaces that profile's sign-in. Switch roles using the banner. The guide observes actual records and can be hidden. The prepared glove delivery is ready under **Shelter → Quick tour**. Enter the physical count, copy the displayed code, close the dialog and switch to **Volunteer → Quick tour → Enter code**.
 
+For a quick inventory decision, start as **Coordinator → Compare allocations**. Orchard Lodge needs 14 gloves and Harbor Place needs 10 at the same priority. Twelve are available. The default plan offers 12 to the earlier request. **Review split** shows the alternative of 7 and 5, including the warehouses. Close to leave stock untouched or choose **Confirm split**. Verify the two new reservations, the remaining gaps of 7 and 5, and the movement history. Each delivery still requires a volunteer and shelter confirmation.
+
 For a full run, use **Donor** to offer ten unsized blankets with a future pickup time. Follow **Open step** or **Continue as**. Accept the offer as coordinator, claim it as volunteer, record the actual count and submit for inspection. Approve usable units as coordinator. Request ten matching blankets as shelter. Approve the request and reserve stock as coordinator. Create a delivery for the blankets. As volunteer claim, collect, dispatch and request confirmation. Generate a receipt code as shelter and enter it as volunteer. Review the batch outcome in **My donations** and **Donation offers**.
 
 Each evaluator receives a random server-issued session. The server maps it to a private workspace, prefixes every operational partition and both secondary indexes, and expires the workspace after two hours. Switching replaces the session and reloads the browser. Reset creates a fresh isolated workspace. Exit revokes access. Expired rows are removed by the local cleanup job. The regular scheduler only queries ordinary records. Demo creation is limited to ten starts or resets per IP per ten-minute window, with rate limits on switches and changes. Invitations, credential operations and private organisation settings are unavailable in the demo.
@@ -62,6 +64,7 @@ Use separate browser profiles for simultaneous users. Each profile shares one se
 
 ### Exceptions
 
+- **Volunteer → Overview** shows supplies, area, deadlines and the next action. Filters use the device's local day. **Show more** reveals the next six jobs. For an assigned pickup with no active receiving point, choose **Notify coordinator** and wait before setting out. **Coordinator → Collection points** can add or activate a point. **Record collection** becomes available on the assigned job. The alert can be sent once per claim.
 - Volunteers can release uncollected claims. The scheduler checks for expired claims, overdue tasks and deadlines within 24 hours every minute. A coordinator can submit a collected pickup for inspection or transfer custody of an in-transit delivery to another active volunteer after a physical handoff.
 - Until approval, a shelter can edit a pending request. For an approved request, preview a change and submit it with a reason. An increase requires a coordinator decision. Existing approved work can continue. On rejection the previous quantity remains. Reductions that release reservations also need approval. The preview lists the stock and delivery impact. Approval cancels affected uncollected tasks and releases excess units atomically. Create a new task for a reduced reservation. Confirmed and in-transit quantities cannot be released.
 - For partial receipts, a coordinator can record several outcomes together. If 25 of 30 arrive, enter 3 returned and 2 lost, or investigate in stages. Unresolved units stay in transit. Returns require quarantine and inspection. Lost and damaged units are recorded separately. A subsequent delivery requires a new recipient code for the updated cumulative total.
@@ -74,6 +77,7 @@ Use separate browser profiles for simultaneous users. Each profile shares one se
 flowchart LR
     Browser[React and Vite] -->|same-origin /api| Local[Express and session middleware]
     Local --> Services[Shared TypeScript services]
+    Local -->|Authenticated refresh hints| Browser
     Timer[Local scheduler] --> Jobs[Reminder jobs]
     Gateway[API Gateway and Cognito] -.-> Lambda[Lambda HTTP adapter]
     Lambda -.-> Services
@@ -85,6 +89,25 @@ flowchart LR
 ```
 
 Solid paths run locally. Dashed paths show the AWS target. The frontend uses React Router, TanStack Query, Zod, Tailwind CSS, Lucide and locally bundled Inter. Express, Helmet, Node crypto, the AWS SDK v3 and serverless-http support the backend. Strict TypeScript, Vite, esbuild, tsx, ESLint, Prettier, Node's test runner and Playwright support development. Exact dependency versions and package license metadata are recorded in the npm lockfile. The project was implemented and tested with OpenAI Codex.
+
+### Live workspaces and allocation decisions
+
+The public site loads its own routes first. React loads the workspace module only after authentication, approval and a successful dashboard read. The local Express server offers an authenticated event stream at `GET /api/updates`. The transaction collects audiences, scopes them to the current workspace and publishes once after DynamoDB commits. The stream carries only a refresh signal. TanStack Query coalesces signals, checks the current session and fetches allowed records again. The stream renews through access checks every minute. The **Live** button also refreshes the workspace manually. Dashboard polling every 20 seconds remains the fallback for missed events or separate server processes. Donor lot tracking polls every ten seconds. The Lambda API leaves the stream disabled.
+
+The coordinator may compare two plans for scarce stock. The optional split is limited to the highest eligible priority for an exact item and requires at least two shelters. The planner sums each shelter's unallocated demand, allocates in proportion to those sums, then distributes leftover whole units by largest fractional remainder. Ties follow the existing queue order. It fills each shelter's earlier requests first and reruns the same warehouse and reservation checks. Repeated lines cannot earn extra rounding shares. Shelters may still receive zero when supply is very low.
+
+The comparison appears only when it changes the outcome and fits one transaction, with at most eight eligible request lines and eight proposed source lines in the split. If there is deferred stock or the limits are exceeded, the original per-request planner stays available. The browser sends the split token alone. The server rebuilds the proposal, validates its revision, and writes all reservations, lots, movements, request totals, audit events and notices together. Stale proposals require a fresh review. No database migration is needed for this update. Existing pickups may omit the new `pointRequestedAt` timestamp.
+
+### Design references
+
+The review used read-only GitHub API calls against the source revisions linked below. The implementation uses AidLoop's own components and transactions.
+
+| Reference | Pattern examined | Application in AidLoop |
+| --- | --- | --- |
+| [Annapurna subscriptions](https://github.com/Pranjulrathour/annapurna.live/blob/7fd307c217a7707f1bd7533906971c032a9a6445/client/src/hooks/useDonations.ts) and [volunteer dashboard](https://github.com/Pranjulrathour/annapurna.live/blob/7fd307c217a7707f1bd7533906971c032a9a6445/client/src/pages/VolunteerDashboard.tsx) | Location filtering, claim ownership and current availability | Volunteers see localities before claiming. Server-confirmed changes refresh competing workspaces, with private addresses restricted to authorised users. |
+| [Companion escalation](https://github.com/harshendram/firstcommit-hack/blob/329da62286426cb54d4b981c115311c2f74a6b24/ally/escalation/service.py) and [progress view](https://github.com/harshendram/firstcommit-hack/blob/329da62286426cb54d4b981c115311c2f74a6b24/dashboard/src/components/EscalationProgress.tsx) | A visible handoff to the responsible person | A blocked pickup creates one coordinator notice per claim. Volunteers see the waiting state and the next available action. |
+| [Beacon execution](https://github.com/Prashant-thakur77/Beacon/blob/66a8ea8245c986b8efb1e690372748bb441e8906/src/beacon/remediate.py) and [approval records](https://github.com/Prashant-thakur77/Beacon/blob/66a8ea8245c986b8efb1e690372748bb441e8906/src/beacon/approvals.py) | Preview a specific action, check consent, verify its effect | Coordinators compare outcomes before committing a versioned split. Reservation rows and stock movements show what changed. |
+| [Vayu advice](https://github.com/hrsh-kr/the-vayu-project/blob/efeb88d42e3955eba0c4a2f49cac1fbd8de09d65/apps/web/src/today/advice.ts) and [summary view](https://github.com/hrsh-kr/the-vayu-project/blob/efeb88d42e3955eba0c4a2f49cac1fbd8de09d65/apps/web/src/today/ui/Hero.tsx) | Connect measurements with a short recommendation | The active needs summary separates received units, commitments and gaps, then links to the relevant decision. |
 
 ### Database and consistency
 
@@ -126,10 +149,10 @@ All paths below start with `/api`. Local browser mutations send JSON, `X-Blanket
 | GET | `/{resource}` with `page`, `limit` and `q`, or `/{resource}/{id}`. Coordinator index queries can select `owner` or `group` |
 | POST | `auth/login`, `auth/logout`, `auth/change-password` |
 | POST | `users`, `collection-points`, `shelters` to create and `/{resource}/{id}` to update |
-| POST | `pickups` and `pickups/{id}/{edit,claim,release,collect,submit,inspect,cancel}` |
+| POST | `pickups` and `pickups/{id}/{edit,claim,release,request-point,collect,submit,inspect,cancel}` |
 | POST | `inventory/{id}/{reinspect,correct}` and `notifications/{id,all}` |
 | POST | `requests` and `requests/{id}/{approve,reject,preview,change,cancel,accept-change,decline-change}` |
-| POST | `allocations/{requestId}/{approve,reject,reconsider}` and `allocations/{allocationId}/release` |
+| POST | `allocations/{requestId}/{approve,share,reject,reconsider}` and `allocations/{allocationId}/release` |
 | POST | `deliveries` and `deliveries/{id}/{claim,release,collect,dispatch,request-confirmation,generate-code,confirm,handoff,cancel}` |
 | POST | `discrepancies/{id}/resolve` |
 
@@ -168,6 +191,7 @@ npm run test:integration
 npm run test:e2e
 npm run test:ui
 npm run test:public
+npm run test:live
 npm run test:scale
 npm run test:restart
 npm run build
@@ -176,6 +200,7 @@ npm audit
 
 If Chrome is unavailable, run `npx playwright install chromium` before browser tests. The build writes `frontend/dist`, `backend/dist/server.cjs` and `backend/dist/lambda.cjs`. Bundles include backend dependencies.
 
+- `test:live` uses port 15179 for two independent volunteer sessions, claim and release propagation, one-time blocked pickup alerts, point activation, account revocation and reduced motion.
 - `test:public` uses port 15178 for public registration, mobile onboarding, both donation methods, mixed-donor verification and two demo sessions.
 - `test:e2e`, `test:ui` and `test:scale` start temporary APIs and Vite on ports 15173, 15175 plus 15177, and 15174 respectively. They cover the relief cycle, the role and viewport matrix, fault recovery and a larger fictional dataset. UI screenshots go to the ignored `test-results/` folder.
 - `test:restart` uses a separate Docker Compose project on ports 18131, 14131 and 15176. It automates setup, runs the Chrome workflow, deliberately stops that database, checks the error responses, recreates its container and compares the saved records. Expected connection errors appear during the outage. It removes only its disposable Compose stack and volume.

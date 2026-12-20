@@ -10,7 +10,10 @@ import {
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { X, AlertCircle, CheckCircle2 } from "lucide-react";
 import type { User, Records, Resource, Pickup } from "../../shared/model";
-export type Data = { [K in Resource]: Records[K][] } & { receipts: Pickup[] };
+export type Data = { [K in Resource]: Records[K][] } & {
+  receipts: Pickup[];
+  liveUpdates?: boolean;
+};
 export class HttpError extends Error {
   constructor(
     public status: number,

@@ -11,7 +11,7 @@ import { useApp } from "./api";
 import { Change, Form, Field, Inspect, PickupForm } from "./Forms";
 import { item } from "./format";
 export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
-  const { open, send, user, busy } = useApp();
+  const { open, send, user, busy, data } = useApp();
   const pickup = "items" in t;
   const path = (pickup ? "pickups/" : "deliveries/") + t.id + "/";
   const button = (title: string, action: string, confirm = false) => (
@@ -26,6 +26,7 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
   const admin = user.role === "Coordinator";
   const volunteer = user.role === "Volunteer";
   const mine = user.id === t.volunteerId;
+  const noPoint = pickup && !data["collection-points"].some((p) => p.active);
   return (
     <>
       {admin && pickup && !t.offerId && t.status === "OPEN" && (
@@ -38,7 +39,30 @@ export function TaskActions({ task: t }: { task: Pickup | Delivery }) {
         button(pickup ? "Claim pickup" : "Claim delivery", "claim")}
       {t.status === "CLAIMED" &&
         mine &&
-        (pickup ? (
+        (t.expires && t.expires <= Date.now() ? (
+          <p>Claim expired. Refresh before collecting.</p>
+        ) : noPoint ? (
+          <div className="stack blocked">
+            <b>Wait to collect these supplies</b>
+            <p>
+              No receiving point is active.{" "}
+              {t.pointRequestedAt
+                ? "Coordinator notified. Collection will become available here when a point opens."
+                : "Notify the coordinator before setting out."}
+            </p>
+            {!t.pointRequestedAt && (
+              <button
+                className="primary"
+                disabled={busy}
+                onClick={() =>
+                  send(path + "request-point", { version: t.version })
+                }
+              >
+                Notify coordinator
+              </button>
+            )}
+          </div>
+        ) : pickup ? (
           <button
             className="primary"
             onClick={() => open("Record collection", <PickupForm pickup={t} />)}

@@ -1,10 +1,32 @@
 # AidLoop QA report
 
-## Public platform and evaluator demo
+## Winter distribution update
 
-The current verification used the existing repository and an isolated source copy on macOS with Docker Desktop, DynamoDB Local and headless Chrome. The repository was initially clean at `8721a50`. Baseline checks began before the feature changes. The original suites passed, including the 15 unit and 36 integration tests. The original browser tests were updated for public routing, return-to-page login and explicit identification of mixed-batch exceptions. Their prior assertions remain in place.
+The existing installation was at `c0a342f` when this work began. Development used isolated DynamoDB Local tables and separate Docker Compose projects. The four reference repositories were inspected through read-only `gh api` requests. The [design notes](README.md#design-references) link to the specific revisions.
 
-### Current execution results
+| Check | Observed result |
+| --- | --- |
+| Static checks | ESLint, strict TypeScript and the frontend and backend builds passed. The production build splits the 438.41 kB entry script and 76.64 kB workspace script before compression. A 390 px browser test of the built application confirmed that the public home page skips the workspace module, then loaded it in the coordinator demo and approved a split. |
+| Unit and database suites | 19 unit and 41 integration tests passed, including nested tests. No failures or skips. [Planner tests](backend/tests/rules.unit.ts) cover rounding, eligibility, multiple warehouses, commitments, repeated requests, small quantities and limits. [Transaction tests](backend/tests/split.integration.ts) check stale and concurrent approvals, conflicting writes, batch conservation, access control, demo isolation and refresh hints. |
+| Live workspaces | [Two independent volunteer sessions](e2e/live.ts) verified claim and release visibility within a four-second assertion window. A non-owner could not ask for a receiving point. A coordinator received one notice and activation restored collection. Seven assignments, local filters, a 320 px viewport, reduced motion and access revocation were checked. |
+| Public and demo workflows | [Chrome journey](e2e/public.ts) passed the existing donor-to-shelter workflow, both intake methods, mixed-lot tracking, need search, isolation and reset. The two-shelter comparison showed 12 and 0 by deadline versus 7 and 5 proportionally. Dismissing the preview preserved stock. Confirming created both reservations. Nine viewport sizes from 320 to 1920 px were checked. |
+| Existing workspaces | The end-to-end workflow passed competing claims, receipt verification, quantity changes, discrepancy reconciliation and account changes. Browser checks covered 51 role and route combinations, 31 authorised pages, 23 dashboard counters, 22 record details and two dialogs. Six interrupted responses reconciled once. The scale fixture included 500 pickups and 250 deliveries. |
+| Clean source copy | Copied 91 project files without dependencies, generated assets, private configuration or operational data. A fresh `npm ci` installed 338 packages. The restart test passed initialization, interactive setup, development startup, an intentional database outage and recovery with the same 17 record groups. The project dependency audit reported zero known vulnerabilities. |
+| Local AWS checks | SAM validation, lint, build and the existing local workflow passed with 34 Application invocations and two Scheduler invocations. The simulated receipt finished with 15 delivered and 5 available. New split approval and live browser checks used Express and DynamoDB Local. |
+
+### Corrections and boundaries
+
+An early test run overlapped the planner edit and hit an unfinished helper. The completed planner passed the full rerun. The rounding test was corrected to account for splits that coincide with the default plan, including 11 units for two equal gaps of six. The UI omits redundant comparisons.
+
+During account deactivation, an early live refresh could request protected records after the session was revoked. The client now rechecks its session before refreshing records. The prior browser workflow and an explicit live revocation test passed. Private fields remain subject to server authorization on every read.
+
+The event stream runs in one local Express process. Disconnected clients and other processes rely on periodic reads. The Lambda adapter does not expose a persistent stream. The optional split covers up to eight eligible request lines and eight proposed source lines at the highest matching priority. Full rules and a repeatable demo are in the [README](README.md#evaluator-tour). Testing used headless Chrome and local services. AWS deployment, live Cognito and physical devices remain outside this verification. Existing dependency notices from ESLint, Zod and SAM CLI did not block the checks.
+
+## Previous public platform and evaluator demo review
+
+That verification used the existing repository and an isolated source copy on macOS with Docker Desktop, DynamoDB Local and headless Chrome. The repository was initially clean at `8721a50`. Baseline checks began before the feature changes. The original suites passed, including the 15 unit and 36 integration tests. The original browser tests were updated for public routing, return-to-page login and explicit identification of mixed-batch exceptions. Their prior assertions remain in place.
+
+### Earlier execution results
 
 | Check | Result |
 | --- | --- |

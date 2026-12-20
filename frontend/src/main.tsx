@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { BrowserRouter, useLocation, Navigate } from "react-router-dom";
 import { Public, publicRoute, Status, home } from "./Public";
 import { approved, type User } from "../../shared/model";
@@ -13,7 +13,25 @@ import {
 import "@fontsource-variable/inter";
 import "./style.css";
 import { api, HttpError, Failure, Provider, type Data } from "./api";
-import { Shell } from "./Shell";
+const Shell = lazy(async () => {
+  try {
+    const { Shell } = await import("./Shell");
+    return { default: Shell };
+  } catch {
+    return {
+      default: () => (
+        <Failure
+          error={
+            new Error(
+              "Unable to load the workspace. Check your connection and reload.",
+            )
+          }
+          retry={() => window.location.reload()}
+        />
+      ),
+    };
+  }
+});
 const cache = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: true } },
 });
@@ -45,7 +63,9 @@ function Workspace({ user }: { user: User }) {
   return (
     <Provider user={user} data={q.data}>
       {q.error && <Failure error={q.error} retry={q.refetch} />}
-      <Shell />
+      <Suspense fallback={<div className="loading">Opening workspace…</div>}>
+        <Shell />
+      </Suspense>
     </Provider>
   );
 }

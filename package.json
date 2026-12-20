@@ -22,6 +22,7 @@
     "lint": "eslint .",
     "format": "prettier --write backend/src backend/tests shared frontend/src e2e scripts",
     "test:sam": "node --env-file-if-exists=.env --import tsx scripts/sam-test.ts",
+    "test:live": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts live",
     "test:public": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts public",
     "test:scale": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts scale",
     "test:ui": "node --env-file-if-exists=.env --import tsx scripts/e2e.ts ui && node --env-file-if-exists=.env --import tsx scripts/e2e.ts review",

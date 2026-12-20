@@ -69,6 +69,9 @@ export async function publicJourney(browser: Browser, f: Scenario) {
         (width === 375 || width === 1440) &&
         [
           "home",
+          "split",
+          "coverage",
+          "jobs",
           "journey",
           "demo",
           "donate",
@@ -118,9 +121,11 @@ export async function publicJourney(browser: Browser, f: Scenario) {
       ),
     );
   };
-  let dashboards = 0;
+  let dashboards = 0,
+    workspaces = 0;
   d.on("request", (r) => {
     if (r.url().endsWith("/api/dashboard")) dashboards++;
+    if (r.url().includes("/src/Shell.tsx")) workspaces++;
   });
   await go(d, "");
   await expect(d.getByText("No open appeals right now")).toBeVisible();
@@ -158,6 +163,7 @@ export async function publicJourney(browser: Browser, f: Scenario) {
     await sizes(d, path || "home");
   }
   expect(dashboards).toBe(0);
+  expect(workspaces).toBe(0);
   await go(a, "admin/login");
   await fill(a, { email: "coord@example.org", password: f.password });
   await click(a, "Sign in");
@@ -165,6 +171,9 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   await go(d, "");
   await click(d, "Menu");
   await d.getByRole("link", { name: "Current needs", exact: true }).click();
+  await d.getByLabel("Find a need").fill("no such size");
+  await expect(d.getByText("0 matches")).toBeVisible();
+  await d.getByLabel("Find a need").fill("RIVERSIDE");
   await d.getByRole("link", { name: "Warm blankets for winter" }).click();
   await d.getByRole("link", { name: "Donate", exact: true }).click();
   await d.getByRole("link", { name: "Create account" }).click();
@@ -339,6 +348,34 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   const before = await list("inventory");
   await start(x, "Donor");
   await start(y, "Coordinator");
+  await expect(y.getByText("Compare allocations")).toBeVisible();
+  await sizes(y, "coverage");
+  await y.getByText("Compare allocations").click();
+  const compare = y.locator(".comparison");
+  await expect(compare).toContainText("12 available for 24 needed");
+  await expect(compare.locator(".plan-row b")).toHaveText([
+    "12",
+    "7",
+    "0",
+    "5",
+  ]);
+  await sizes(y, "split");
+  await click(y, "Review split");
+  await expect(y.locator("dialog")).toContainText("7 of 14");
+  await expect(y.locator("dialog")).toContainText("5 of 10");
+  await sizes(y, "review-split");
+  await click(y, "Close");
+  await expect(compare).toBeVisible();
+  await click(y, "Review split");
+  await save(y, "Confirm split");
+  await expect(compare).toHaveCount(0);
+  await expect(y.getByText(/7 × Gloves reserved/)).toBeVisible();
+  await expect(
+    y.getByText(/5 × Gloves reserved/).filter({ hasText: "Harbor Place" }),
+  ).toBeVisible();
+  console.log(
+    "Proportional split preview, dismissal, approval and verified reservations passed",
+  );
   await go(x, "donate");
   await fill(x, { quantity0: "10" });
   await click(x, "Continue");
@@ -357,6 +394,8 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   );
   expect((await x.request.get(url + "/api/organisation")).status()).toBe(403);
   await change(x, "Volunteer");
+  await expect(x.locator(".job").first()).toBeVisible();
+  await sizes(x, "jobs");
   await go(x, "pickups");
   await x.locator(".row").filter({ hasText: "Blankets" }).click();
   await save(x, "Claim pickup");
@@ -385,7 +424,15 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   await guided(7);
   await save(x, "Approve request");
   await go(x, "recommendations");
-  await save(x, "Reserve stock");
+  const blanket = x
+    .locator("section")
+    .filter({ hasText: "10 × Blankets" })
+    .filter({ has: x.getByRole("button", { name: "Reserve stock" }) });
+  const [reservation] = await Promise.all([
+    x.waitForResponse((r) => r.request().method() === "POST"),
+    blanket.getByRole("button", { name: "Reserve stock" }).click(),
+  ]);
+  expect(reservation.status()).toBe(200);
   await x
     .locator("section")
     .filter({ hasText: "10 × Blankets reserved" })

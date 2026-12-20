@@ -1,7 +1,9 @@
+import { BatchProgress } from "./Distribution";
 import { useState } from "react";
 import { Link, useSearchParams, useLocation } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
+  bins,
   type Lot,
   type Item,
   batchRef,
@@ -820,7 +822,8 @@ export function Campaigns() {
 function Tracking({ o, summary = false }: { o: Offer; summary?: boolean }) {
   const q = useQuery({
     queryKey: ["tracking", o.id],
-    queryFn: () => api<(Lot & Item)[]>("offers/" + o.id + "/tracking"),
+    queryFn: () =>
+      api<(Lot & Omit<Item, "quantity">)[]>("offers/" + o.id + "/tracking"),
     refetchInterval: 10000,
   });
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
@@ -841,6 +844,12 @@ function Tracking({ o, summary = false }: { o: Offer; summary?: boolean }) {
           <h2>
             {label(l)} · {batchRef(l.id)}
           </h2>
+          <BatchProgress
+            delivered={l.delivered}
+            total={bins.reduce((n, k) => n + l[k], l.pending + l.removed)}
+            pending={l.pending}
+            active={l.available + l.reserved + l.inTransit + l.quarantined}
+          />
           <p>
             {l.available} available · {l.reserved} reserved · {l.inTransit} in
             transit · {l.delivered} confirmed delivered

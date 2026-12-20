@@ -2,11 +2,11 @@ import { z } from "zod";
 import {
   activeNeed,
   reducing,
-  reservationLimit,
   request,
   text,
   unallocated,
   type Allocation,
+  type ReservationSource,
   type Need,
 } from "../../../shared/model";
 import { allowed, check, Problem } from "../errors";
@@ -290,6 +290,29 @@ export async function allocations(
     op.tx.put("requests", r);
     return key;
   }
+  if (action === "share") {
+    const { token } = z.strictObject({ token: text }).parse(body);
+    const current = await recommendations(rev.number);
+    const split = current.find((p) => p.need.id === key)?.split;
+    check(
+      split && split.token === token,
+      "This split has changed. Review the latest stock and requests.",
+    );
+    for (const line of split.lines) {
+      if (!line.sources.length) continue;
+      const proposal = current.find((p) => p.need.id === line.requestId)!;
+      const amount = line.sources.reduce((n, s) => n + s.quantity, 0);
+      await reserve(
+        op,
+        proposal.need,
+        line.sources,
+        proposal.slots,
+        unallocated(proposal.need) - amount,
+        true,
+      );
+    }
+    return key;
+  }
   const token = z.object({ token: text }).parse(body).token;
   if (action === "reconsider") {
     const r = await must("requests", key);
@@ -313,6 +336,7 @@ export async function allocations(
   const {
     need: r,
     sources,
+    slots,
     shortage,
   } = match(await recommendations(rev.number), token);
   check(r.id === key);
@@ -320,60 +344,68 @@ export async function allocations(
     r.declined = "rejected";
     op.event("requests", r, "Proposal declined", coord);
   } else {
-    const existing = (await list("allocations")).filter(
-      (a) => a.requestId === key && a.status === "RESERVED",
-    );
-    check(
-      sources.length + existing.length <= reservationLimit,
-      "Limit of " +
-        reservationLimit +
-        " simultaneous reservations per request.",
-      400,
-    );
-    await op.active("shelters", r.shelterId);
-    for (const source of sources) {
-      const stock = await op.stock(source.stockId);
-      await op.active("collection-points", stock.pointId);
-      check(source.quantity <= unallocated(r));
-      const a: Allocation = {
-        ...row(),
-        ...sku(stock),
-        stockId: stock.id,
-        quantity: source.quantity,
-        pointId: source.pointId,
-        shelterId: r.shelterId,
-        delivered: 0,
-        status: "RESERVED",
-        requestId: key,
-      };
-      await op.move(
-        stock,
-        "available",
-        "reserved",
-        a.quantity,
-        a.id,
-        "Reservation approved",
-        { allocation: a },
-      );
-      op.tx.put("allocations", a);
-      r.committed += a.quantity;
-      op.event(
-        "allocations",
-        a,
-        "Reserved " + a.quantity + " units",
-        r.shelterId,
-      );
-    }
-    if (shortage)
-      op.event(
-        "requests",
-        r,
-        "Inventory shortage · " + shortage + " still needed",
-        coord,
-        r.shelterId,
-      );
-    progress(r);
+    await reserve(op, r, sources, slots, shortage, false);
+    return key;
   }
   op.tx.put("requests", r);
   return key;
+}
+
+async function reserve(
+  op: Operation,
+  r: Need,
+  sources: ReservationSource[],
+  slots: number,
+  shortage: number,
+  shared: boolean,
+) {
+  const key = r.id;
+  check(sources.length <= slots, "Too many simultaneous reservations.");
+  await op.active("shelters", r.shelterId);
+  for (const source of sources) {
+    const stock = await op.stock(source.stockId);
+    await op.active("collection-points", stock.pointId);
+    check(source.quantity <= unallocated(r));
+    const a: Allocation = {
+      ...row(),
+      ...sku(stock),
+      stockId: stock.id,
+      quantity: source.quantity,
+      pointId: source.pointId,
+      shelterId: r.shelterId,
+      delivered: 0,
+      status: "RESERVED",
+      requestId: key,
+    };
+    await op.move(
+      stock,
+      "available",
+      "reserved",
+      a.quantity,
+      a.id,
+      shared ? "Proportional split approved" : "Reservation approved",
+      { allocation: a },
+    );
+    op.tx.put("allocations", a);
+    r.committed += a.quantity;
+    op.event(
+      "allocations",
+      a,
+      "Reserved " +
+        a.quantity +
+        " units" +
+        (shared ? " · proportional split" : ""),
+      r.shelterId,
+    );
+  }
+  if (shortage)
+    op.event(
+      "requests",
+      r,
+      "Inventory shortage · " + shortage + " still needed",
+      coord,
+      r.shelterId,
+    );
+  progress(r);
+  op.tx.put("requests", r);
 }

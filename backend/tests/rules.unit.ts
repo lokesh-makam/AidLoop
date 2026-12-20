@@ -246,3 +246,88 @@ test("pending, active and historical demand", () => {
     6,
   );
 });
+
+const otherNeed: Need = { ...need, id: "z", shelterId: "second" };
+const twoShelters = [place, { ...place, id: "second" }];
+test("a split counts only uncovered units, rounds stably and uses multiple warehouses", () => {
+  const result = plan([otherNeed, need], supplies, points, twoShelters, 1);
+  const lines = result[0].split!.lines;
+  assert.deepEqual(
+    lines.map((l) => [l.requestId, ...l.sources.map((s) => s.quantity)]),
+    [
+      ["r", 2, 2],
+      ["z", 3],
+    ],
+  );
+  assert.deepEqual(
+    result[0].sources.map((s) => s.quantity),
+    [2, 4],
+  );
+  assert.equal(
+    result[0].split?.token,
+    plan([need, otherNeed], [...supplies].reverse(), points, twoShelters, 1)[0]
+      .split?.token,
+  );
+  assert.notEqual(
+    result[0].split?.token,
+    plan([need, otherNeed], supplies, points, twoShelters, 2)[0].split?.token,
+  );
+  assert.equal(need.quantity, 9);
+});
+test("fragmenting shelter demand does not inflate its share", () => {
+  const needs = [
+    { ...need, quantity: 5 },
+    { ...need, id: "s", quantity: 7 },
+    otherNeed,
+  ];
+  const lines = plan(needs, supplies, points, twoShelters, 1)[0].split!.lines;
+  assert.deepEqual(
+    lines.map((l) => l.sources.reduce((n, s) => n + s.quantity, 0)),
+    [2, 2, 3],
+  );
+});
+test("sharing never bypasses priority, pending reductions, rejected proposals or item identity", () => {
+  const skipped: Need[] = [
+    { ...need, priority: "Critical" },
+    { ...need, status: "PENDING" },
+    { ...need, change: { quantity: 4, reason: "reduction" } },
+    { ...need, declined: "rejected" },
+    { ...need, size: "L" },
+    { ...need, category: "Gloves" },
+    { ...need, shelterId: otherNeed.shelterId },
+  ];
+  for (const r of skipped)
+    assert.ok(
+      plan([r, otherNeed], supplies, points, twoShelters, 1).every(
+        (p) => !p.split,
+      ),
+    );
+});
+test("optional splits conserve stock across integer boundaries and fall back outside transaction limits", () => {
+  for (let n = 0; n <= 12; n++) {
+    const p = plan(
+      [need, otherNeed],
+      [{ ...stock, available: n }],
+      points,
+      twoShelters,
+      1,
+    );
+    const split = p[0].split;
+    // Skip an alternative only when rounding matches the default plan exactly.
+    const identical = Math.min(n, 6) === Math.ceil(n / 2);
+    assert.equal(!!split, !identical);
+    if (!split) continue;
+    const amounts = split.lines.map((l) =>
+      l.sources.reduce((a, s) => a + s.quantity, 0),
+    );
+    assert.deepEqual(amounts, [Math.ceil(n / 2), Math.floor(n / 2)]);
+  }
+  const large = Array.from({ length: 9 }, (_, i) => ({
+    ...need,
+    id: "n" + i,
+    shelterId: i % 2 ? "s" : "second",
+  }));
+  assert.ok(
+    plan(large, supplies, points, twoShelters, 1).every((p) => !p.split),
+  );
+});
