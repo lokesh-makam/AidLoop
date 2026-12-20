@@ -1,6 +1,7 @@
+name: sahaay
 services:
   dynamodb:
-    image: aidloop-dynamodb:local
+    image: sahaay-dynamodb:local
     build: ./infrastructure
     command: "-jar DynamoDBLocal.jar -sharedDb -dbPath /home/dynamodblocal/data -disableTelemetry"
     working_dir: /home/dynamodblocal

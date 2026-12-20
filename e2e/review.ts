@@ -48,7 +48,7 @@ export async function review(browser: Browser, f: Scenario) {
     p.on("pageerror", (e) => errors.push(e.message));
     p.on("dialog", (d) => d.accept());
     await go(p, "login");
-    await expect(p).toHaveTitle("AidLoop · Relief Coordination Platform");
+    await expect(p).toHaveTitle("Sahaay · Relief Coordination Platform");
     await p.locator("[name=email]").fill(email);
     await p.locator("[name=password]").fill(password);
     await click(p, "Sign in");

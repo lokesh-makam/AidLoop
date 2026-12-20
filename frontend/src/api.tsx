@@ -181,7 +181,7 @@ export function Provider({
       !path.startsWith("auth/") &&
       !path.endsWith("/confirm") &&
       !path.startsWith("users");
-    const index = "aidloop:pending:" + user.id + ":" + digest;
+    const index = "sahaay:pending:" + user.id + ":" + digest;
     let stored: string | null = null;
     if (persistent) {
       try {

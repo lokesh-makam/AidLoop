@@ -31,7 +31,7 @@ export function DemoEntry() {
   const m = useDemo();
   return (
     <section className="stack">
-      <h1>Explore AidLoop</h1>
+      <h1>Explore Sahaay</h1>
       <p>
         Work with a fictional relief team in a private, two-hour workspace.
         Starting a demo replaces this browser’s current sign-in. Use fictional

@@ -83,7 +83,7 @@ function App() {
     },
     refetchInterval: 20000,
   });
-  if (q.isPending) return <div className="loading">Opening AidLoop…</div>;
+  if (q.isPending) return <div className="loading">Opening Sahaay…</div>;
   if (q.error) return <Failure error={q.error} retry={q.refetch} />;
   const user = q.data;
   if (publicRoute(pathname)) return <Public user={user} key={pathname} />;

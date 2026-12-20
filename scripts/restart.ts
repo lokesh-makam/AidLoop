@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { chromium, expect, type Page } from "@playwright/test";
 import { secret } from "../backend/tests/fixture";
 import { workflow } from "../e2e/workflow";
-const project = "aidloopqa" + secret().slice(0, 10);
+const project = "sahaayqa" + secret().slice(0, 10);
 const table = "Test_" + secret();
 const url = "http://127.0.0.1:15176";
 const env = {

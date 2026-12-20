@@ -1,4 +1,6 @@
-# AidLoop QA report
+# Sahaay QA report
+
+See [the latest Sahaay verification](LOCAL_VERIFICATION.md) for the expanded SAM test, current balances and recording instructions. The results below are historical.
 
 ## Winter distribution update
 
@@ -76,11 +78,11 @@ Relief Coordination Platform · Independent review follow-up · 18 December 2026
 
 ## Result
 
-**The tested local workflows passed.** The original review had 8 unit and 26 integration tests. Those earlier results are separate from the final rerun below. The earlier app name was replaced with AidLoop. The internal table name, session cookie, request header and original volume remain compatible.
+**The tested local workflows passed.** The original review had 8 unit and 26 integration tests. Those earlier results are separate from the final rerun below. The earlier app name was replaced with Sahaay. The internal table name, session cookie, request header and original volume remain compatible.
 
 The fresh run copied all 70 intended source, config, documentation and test files without prior dependencies, generated builds, private environment or Git metadata. It ran `npm ci`, `npm run db:start` and `npm run db:init` with an isolated Compose project on port 18323. The restart test launched another disposable stack, answered the interactive `npm run setup` prompts, started `npm run dev` on ports 15176 and 14131 and exercised Chrome with new accounts. The original app database remained stopped throughout verification.
 
-The DynamoDB Local image was `aidloop-dynamodb:local`. Direct and proxied health checks passed. The API ran the local scheduler. Repeated scheduler jobs were checked with controlled times. Browser and Node suites used randomly named test tables. The restart test deliberately produced HTTP 503 and 500 responses during an outage, then compared 12 collections after replacing the database container and restarting the servers. Tests included the separately paginated histories. No fixtures were added to operational storage.
+The DynamoDB Local image was `sahaay-dynamodb:local`. Direct and proxied health checks passed. The API ran the local scheduler. Repeated scheduler jobs were checked with controlled times. Browser and Node suites used randomly named test tables. The restart test deliberately produced HTTP 503 and 500 responses during an outage, then compared 12 collections after replacing the database container and restarting the servers. Tests included the separately paginated histories. No fixtures were added to operational storage.
 
 ## Test execution
 
@@ -204,7 +206,7 @@ export AWS_DEFAULT_REGION=us-east-1 AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABL
 sam validate -t infrastructure/template.yaml
 sam validate --lint -t infrastructure/template.yaml
 sam build -t infrastructure/template.yaml
-sam local invoke Application --docker-network aidloop_default --env-vars infrastructure/local.json -e infrastructure/health-event.json
+sam local invoke Application --docker-network sahaay_default --env-vars infrastructure/local.json -e infrastructure/health-event.json
 npm run test:sam
 ```
 

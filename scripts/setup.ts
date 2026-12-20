@@ -58,7 +58,7 @@ try {
     });
     await setup(name, email, secret, org);
     console.log(
-      "Coordinator created. Sign in at your local AidLoop workspace.",
+      "Coordinator created. Sign in at your local Sahaay workspace.",
     );
   }
 } catch (e) {

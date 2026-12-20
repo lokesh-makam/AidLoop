@@ -1,10 +1,12 @@
-# AidLoop
+# Sahaay
+
+[Local verification, demo recording and shutdown instructions](LOCAL_VERIFICATION.md)
 
 **Relief Coordination Platform** · From donation to verified delivery.
 
-AidLoop was inspired by the official Blanket Run problem statement from AWS Winter Hacks 2026. One installation serves one relief organisation. Visitors can see public needs, register, and offer supplies. The coordinator reviews offers and applications. Volunteers collect and deliver supplies, and shelters confirm physical receipt. Only accepted units enter usable inventory. The operational database starts empty. The [interactive demo](http://localhost:5173/demo) creates fictional data inside a separate temporary workspace.
+Sahaay was inspired by the official Blanket Run problem statement from AWS Winter Hacks 2026. One installation serves one relief organisation. Visitors can see public needs, register, and offer supplies. The coordinator reviews offers and applications. Volunteers collect and deliver supplies, and shelters confirm physical receipt. Only accepted units enter usable inventory. The operational database starts empty. The [interactive demo](http://localhost:5173/demo) creates fictional data inside a separate temporary workspace.
 
-## Start in the AidLoop directory
+## Start in the Sahaay directory
 
 Use a supported Node.js 22 LTS installation, npm and Docker Desktop with Compose v2. The workspace also pins Node 22 for npm scripts. The Playwright runner uses Google Chrome on macOS, or the Playwright Chromium installation on other machines. AWS credentials and the AWS CLI are unnecessary for local operations. SAM CLI is optional for infrastructure checks.
 
@@ -16,10 +18,10 @@ npm run setup
 npm run dev
 ```
 
-1. Start Docker Desktop before the database. The first build downloads the pinned Amazon image. Compose builds the dedicated `aidloop-dynamodb:local` image and waits for the database to respond.
+1. Start Docker Desktop before the database. The first build downloads the pinned Amazon image. Compose builds the dedicated `sahaay-dynamodb:local` image and waits for the database to respond.
 2. Initialization creates the table, indexes and TTL configuration. It generates a local HMAC key in the ignored `.env` if missing. Repeating initialization preserves existing records.
 3. Enter the first coordinator's name, email and a unique 12–128 character password twice. The terminal hides the password. Supply the organisation name, description, public contact email and phone, city, service areas and comma-separated supply categories. Blank categories selects all. The owner, profile and setup lock are created together. There is no default administrator login.
-4. Open [AidLoop](http://localhost:5173). The API is at [localhost:4000](http://localhost:4000/api/health). The health check verifies table access. DynamoDB Local listens on `127.0.0.1:8000`. Its root URL requires signed database requests.
+4. Open [Sahaay](http://localhost:5173). The API is at [localhost:4000](http://localhost:4000/api/health). The health check verifies table access. DynamoDB Local listens on `127.0.0.1:8000`. Its root URL requires signed database requests.
 5. For subsequent starts run `npm run db:start` and `npm run dev`. Stop the server with Ctrl+C and optionally stop the database with `docker compose stop dynamodb`. Keep the named volume. Removing it deletes the local history.
 
 For custom settings, copy [.env.example](.env.example) to `.env` **before** first initialization or edit the existing file. Preserve `OTP_KEY`. Configure `PORT`, `WEB_PORT`, `DB_PORT`, `TABLE_NAME`, `CLAIM_MINUTES` and `OTP_SECONDS`. Restart affected services after changes. If health returns 503, check `docker compose ps`, `docker compose logs --tail 40 dynamodb`, the port and table name, then run `npm run db:init`. No fallback storage is used.
@@ -100,9 +102,9 @@ The comparison appears only when it changes the outcome and fits one transaction
 
 ### Design references
 
-The review used read-only GitHub API calls against the source revisions linked below. The implementation uses AidLoop's own components and transactions.
+The review used read-only GitHub API calls against the source revisions linked below. The implementation uses Sahaay's own components and transactions.
 
-| Reference | Pattern examined | Application in AidLoop |
+| Reference | Pattern examined | Application in Sahaay |
 | --- | --- | --- |
 | [Annapurna subscriptions](https://github.com/Pranjulrathour/annapurna.live/blob/7fd307c217a7707f1bd7533906971c032a9a6445/client/src/hooks/useDonations.ts) and [volunteer dashboard](https://github.com/Pranjulrathour/annapurna.live/blob/7fd307c217a7707f1bd7533906971c032a9a6445/client/src/pages/VolunteerDashboard.tsx) | Location filtering, claim ownership and current availability | Volunteers see localities before claiming. Server-confirmed changes refresh competing workspaces, with private addresses restricted to authorised users. |
 | [Companion escalation](https://github.com/harshendram/firstcommit-hack/blob/329da62286426cb54d4b981c115311c2f74a6b24/ally/escalation/service.py) and [progress view](https://github.com/harshendram/firstcommit-hack/blob/329da62286426cb54d4b981c115311c2f74a6b24/dashboard/src/components/EscalationProgress.tsx) | A visible handoff to the responsible person | A blocked pickup creates one coordinator notice per claim. Volunteers see the waiting state and the next available action. |
@@ -177,7 +179,7 @@ NODE
 npm run dev
 ```
 
-For a release after reviewing and committing the intended files, use `git archive --format=zip --prefix=AidLoop/ -o AidLoop-source.zip HEAD`. Check the file list before sharing. This omits uncommitted changes. Avoid compressing the entire workspace.
+For a release after reviewing and committing the intended files, use `git archive --format=zip --prefix=Sahaay/ -o Sahaay-source.zip HEAD`. Check the file list before sharing. This omits uncommitted changes. Avoid compressing the entire workspace.
 
 ## Test and build
 
@@ -214,15 +216,16 @@ If Chrome is unavailable, run `npx playwright install chromium` before browser t
 Run these local commands after `npm run build`. Use the Docker network name for your Compose project and update [local.json](infrastructure/local.json) if you changed the table name.
 
 ```sh
-export AWS_DEFAULT_REGION=us-east-1 AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true
+export AWS_DEFAULT_REGION=us-east-1 AWS_REGION=us-east-1 AWS_EC2_METADATA_DISABLED=true SAM_CLI_TELEMETRY=0
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
 sam validate -t infrastructure/template.yaml
 sam validate --lint -t infrastructure/template.yaml
 sam build -t infrastructure/template.yaml
-sam local invoke Application --docker-network aidloop_default --env-vars infrastructure/local.json -e infrastructure/health-event.json
+sam local invoke Application --skip-pull-image --docker-network sahaay_default --env-vars infrastructure/local.json -e infrastructure/health-event.json
 npm run test:sam
 ```
 
-The health event uses the configured local table. `test:sam` discovers the network via the Compose DynamoDB container. Set `SAM_NETWORK` for a custom network and substitute its name in the optional health command. The first run needs a compatible Lambda runtime image. The test uses `--skip-pull-image` to reuse a cached image. It invokes the actual HTTP and scheduler Lambda handlers against a fresh test table, from donation through verified delivery, final balances, reminders and an unauthorized inventory read. Synthetic API Gateway identity claims exercise local subject mapping. Live Cognito, JWT validation and cloud resources remain untested.
+The health event uses the configured local table. `test:sam` discovers the network via the Compose DynamoDB container. Set `SAM_NETWORK` for a custom network and substitute its name in the optional health command. The first run needs a compatible Lambda runtime image. The test uses `--skip-pull-image` to reuse a cached image. It invokes the actual HTTP and scheduler Lambda handlers against a fresh test table, from donation through verified delivery, competing claims, proportional reservation, stale approval rejection, a partial receipt, return to quarantine, final balances, reminders and an unauthorized inventory read. Synthetic API Gateway identity claims exercise local subject mapping. Live Cognito, JWT validation and cloud resources remain untested.
 
 The HTTP API defaults to Cognito. Only GET under `/api/public/{proxy+}` and POST to `/api/auth/register/{kind}` opt out. The Lambda registration adapter persists a role-bound application and returns `provisioningRequired`. Before release it needs a verified Cognito provisioning adapter and browser token flow. Password recovery, invitations and browser demo sessions run locally. Keep the operational catch-all protected when adding a cloud demo entry point.
 
