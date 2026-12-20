@@ -1,3 +1,4 @@
+import { localTime } from "./format";
 import { useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import {
@@ -321,12 +322,6 @@ export function PickupForm({
   pickup?: Pickup;
   edit?: Pickup;
 }) {
-  const scheduled = edit && new Date(edit.pickupAt);
-  const localTime =
-    scheduled &&
-    new Date(scheduled.valueOf() - scheduled.getTimezoneOffset() * 60000)
-      .toISOString()
-      .slice(0, 16);
   const [lines, setLines] = useState<{ item?: Item; i: number }[]>(
     () => (pickup ?? edit)?.items.map((item, i) => ({ item, i })) ?? [{ i: 0 }],
   );
@@ -399,7 +394,7 @@ export function PickupForm({
           <Field
             name="pickupAt"
             title="Preferred pickup"
-            value={localTime}
+            value={edit && localTime(edit.pickupAt)}
             type="datetime-local"
           />
           <Field

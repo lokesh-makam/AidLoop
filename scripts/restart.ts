@@ -103,6 +103,10 @@ try {
   });
   try {
     await workflow(browser, password, url);
+    const demo = await browser.newPage();
+    await demo.goto(url + "/demo");
+    await demo.getByRole("button", { name: "Explore as Coordinator" }).click();
+    await expect(demo.getByText("Compare allocations")).toBeVisible();
     const p = await browser.newPage();
     await p.goto(url + "/login");
     await p.locator("input[name=email]").fill("coord@example.org");
@@ -193,6 +197,7 @@ try {
     docker("stop", "dynamodb");
     const health = await fetch(url + "/api/health");
     assert.equal(health.status, 503);
+    assert.equal((await demo.request.get(url + "/api/health")).status(), 503);
     const unavailable = await p.request.get(url + "/api/dashboard");
     assert.equal(unavailable.status(), 500);
     assert.doesNotMatch(await unavailable.text(), /stack|ECONN|node_modules/);
@@ -204,6 +209,8 @@ try {
     await start();
     await p.reload();
     await expect(p.locator(".metrics")).toBeVisible();
+    await demo.reload();
+    await expect(demo.getByText("Compare allocations")).toBeVisible();
     const after = await snapshot();
     console.log(
       "New reminders after restart",

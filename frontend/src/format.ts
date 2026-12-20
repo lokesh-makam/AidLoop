@@ -9,3 +9,9 @@ export const date = (d: string | number) =>
   });
 export const words = (s: string) => s.toLowerCase().replaceAll("_", " ");
 export const item = (i: Item) => i.quantity + " × " + label(i);
+export const localTime = (value: string) => {
+  const d = new Date(value);
+  return new Date(+d - d.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 16);
+};

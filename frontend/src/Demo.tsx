@@ -8,7 +8,7 @@ const summaries = {
     "Offer supplies and follow their journey from collection to distribution.",
   Volunteer: "Claim pickups, collect donations and complete deliveries.",
   Coordinator:
-    "Compare two ways to divide 12 gloves between shelters requesting 24. Review the split before reserving stock.",
+    "Inspect collected blankets and compare how to divide limited stock between shelters.",
   Shelter: "Request essential supplies and verify incoming deliveries.",
 };
 function useDemo() {
@@ -23,19 +23,20 @@ function useDemo() {
       path?: string;
     }) => {
       await api("demo/" + action, { role });
+      if (action !== "switch") sessionStorage.removeItem("hide-guide");
       window.location.replace(path ?? (role ? "/" + role.toLowerCase() : "/"));
     },
   });
 }
-export function DemoEntry() {
+export function DemoEntry({ currentRole }: { currentRole?: Role }) {
   const m = useDemo();
   return (
     <section className="stack">
       <h1>Explore Sahaay</h1>
       <p>
-        Work with a fictional relief team in a private, two-hour workspace.
-        Starting a demo replaces this browser’s current sign-in. Use fictional
-        details only.
+        {currentRole
+          ? "Choose a role to continue in your current workspace. Your changes will be preserved."
+          : "Join a fictional winter relief team in Delhi. No sign-in required. Your private workspace lasts two hours and replaces any sign-in in this browser. Use fictional details only."}
       </p>
       {m.error && <Failure error={m.error} />}
       <div className="split">
@@ -47,7 +48,9 @@ export function DemoEntry() {
               <button
                 className="primary"
                 disabled={m.isPending}
-                onClick={() => m.mutate({ action: "start", role })}
+                onClick={() =>
+                  m.mutate({ action: currentRole ? "switch" : "start", role })
+                }
               >
                 Explore as {role}
               </button>
@@ -57,8 +60,8 @@ export function DemoEntry() {
       </div>
       {m.isPending && <p role="status">Preparing your private workspace…</p>}
       <p>
-        Start as Donor to follow the guided journey. For a short tour, choose
-        Shelter and verify the prepared glove delivery.
+        Start as Donor for a guided journey. Choose Coordinator to compare
+        allocations, or Shelter to verify a delivery.
       </p>
     </section>
   );

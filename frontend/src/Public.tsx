@@ -13,7 +13,6 @@ import {
   Truck,
   ClipboardCheck,
   CheckCircle2,
-  MapPin,
 } from "lucide-react";
 import {
   approved,
@@ -139,7 +138,10 @@ export function Needs({
               ? "General donations are welcome. Check accepted supplies before you offer."
               : "Check back for new requests or apply to volunteer."}
           </p>
-          {org.data?.profile?.general && (
+          {!compact && !user && (
+            <Link to="/demo">Explore the demo workspace →</Link>
+          )}
+          {org.data?.profile?.general && (!user || user.role === "Donor") && (
             <Link className="button" to="/donate">
               Make a general donation
             </Link>
@@ -228,37 +230,36 @@ function Steps() {
 }
 function Welcome({ user }: { user: User | null }) {
   const org = useProfile(),
-    p = org.data?.profile,
     i = org.data?.impact;
   return (
     <>
       <section className="welcome">
         <div className="intro stack">
-          <div className="eyebrow">
-            <MapPin />
-            {p ? [p.name, p.city].join(" · ") : "Community relief"}
-          </div>
+          <div className="eyebrow">Winter relief coordination</div>
           <h1>
-            Give warmth.
+            From donation to
             <br />
-            <span>Follow its journey.</span>
+            <span>verified delivery.</span>
           </h1>
           <p>
-            Donate blankets, jackets and winter essentials. See what volunteers
-            collect, what passes inspection and how much a shelter confirms
-            receiving.
+            Donate blankets, jackets and other winter essentials. Sahaay helps
+            NGOs coordinate volunteer pickups, match supplies to shelter needs
+            and show donors what arrived.
           </p>
           <div className="actions">
             <Link className="button primary" to="/needs">
               Donate supplies <ArrowRight />
             </Link>
-            <Link className="button" to="/register/volunteer">
-              Become a volunteer
+            <Link className="button" to="/demo">
+              {user?.demo ? "Resume demo" : "Explore demo"}
             </Link>
           </div>
-          <div className="actions">
-            <Link to="/register/shelter">Request supplies for a shelter →</Link>
-          </div>
+          {!user && (
+            <div className="actions">
+              <Link to="/register/volunteer">Become a volunteer</Link>
+              <Link to="/register/shelter">Register a shelter →</Link>
+            </div>
+          )}
         </div>
         <div className="winter-card">
           <img src="/winter-route.svg" width="560" height="164" alt="" />
@@ -266,7 +267,7 @@ function Welcome({ user }: { user: User | null }) {
         </div>
       </section>
       {org.error && <Failure error={org.error} retry={org.refetch} />}
-      {i && (
+      {i && i.completed > 0 && (
         <dl className="impact">
           {[
             [i.delivered, "Units delivered"],
@@ -281,29 +282,6 @@ function Welcome({ user }: { user: User | null }) {
         </dl>
       )}
       <Steps />
-      {p && (
-        <section className="split about">
-          <div className="stack">
-            <h2>{p.name}</h2>
-            <p>{p.description}</p>
-            <p>
-              {p.city} · {p.areas}
-            </p>
-            <p>
-              <a href={"mailto:" + p.email}>{p.email}</a> · {p.phone}
-            </p>
-          </div>
-          <div>
-            <h2>Accepted supplies</h2>
-            <p>{p.categories.join(", ")}</p>
-            {org.data?.warehouses.map((w) => (
-              <p key={w.id}>
-                <b>{w.name}</b> · {w.address}, {w.city} · {w.hours}
-              </p>
-            ))}
-          </div>
-        </section>
-      )}
     </>
   );
 }
@@ -656,12 +634,13 @@ export function Public({ user }: { user: User | null }) {
   else if (path === "/how-it-works")
     page = (
       <>
-        <h1>From donation to verified delivery</h1>
+        <h1>From donation to verified delivery.</h1>
         <Steps />
         <Link to="/needs">See current needs →</Link>
       </>
     );
-  else if (path === "/demo") page = <DemoEntry />;
+  else if (path === "/demo")
+    page = <DemoEntry currentRole={user?.demo ? user.role : undefined} />;
   else if (user && path !== "/reset-password")
     return <Navigate to={home(user)} replace />;
   else page = <Account path={path} />;
@@ -688,7 +667,7 @@ export function Public({ user }: { user: User | null }) {
           <nav className={open ? "open" : ""}>
             <Link to="/needs">Current needs</Link>
             <Link to="/how-it-works">How it works</Link>
-            <Link to="/register/volunteer">Volunteer</Link>
+            {!user && <Link to="/register/volunteer">Volunteer</Link>}
             {user ? (
               <>
                 <Link to={home(user)}>Dashboard</Link>
@@ -697,13 +676,23 @@ export function Public({ user }: { user: User | null }) {
             ) : (
               <Link to="/login">Sign in</Link>
             )}
-            <Link className="button" to="/demo">
-              Explore demo
-            </Link>
+            {path !== "/" && path !== "/demo" && (
+              <Link className="button" to="/demo">
+                {user?.demo ? "Resume demo" : "Explore demo"}
+              </Link>
+            )}
           </nav>
         </div>
       </header>
-      <main className="frame">{page}</main>
+      <main className="frame">
+        {user?.demo && (
+          <p className="demo-bar">
+            Demo workspace · Fictional data ·{" "}
+            <Link to={home(user)}>Return to {user.role}</Link>
+          </p>
+        )}
+        {page}
+      </main>
     </div>
   );
 }

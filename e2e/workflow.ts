@@ -230,7 +230,7 @@ export async function workflow(
       a.waitForEvent("download"),
       a.getByText(/Inventory ·/).click(),
     ]);
-    expect(download.suggestedFilename()).toBe("inventory.csv");
+    expect(download.suggestedFilename()).toBe("Sahaay-inventory.csv");
     await go(a, "overview");
     console.log(
       "Search, filter, pagination, notification state and CSV passed",

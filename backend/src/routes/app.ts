@@ -17,10 +17,6 @@ app.use((_req, res, next) => {
   next();
 });
 app.get("/api/health", async (_req, res) => {
-  if (_req.headers.cookie?.includes("blanket_session=demo.")) {
-    res.json({ ready: true, setup: false });
-    return;
-  }
   try {
     const ready = (await describe()).Table?.TableStatus === "ACTIVE";
     res

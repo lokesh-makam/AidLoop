@@ -1,11 +1,11 @@
 @import "tailwindcss";
 :root {
   font-family: "Inter Variable", sans-serif;
-  color: #192e28;
-  background: #f7f7f3;
-  --green: #18533f;
+  color: #17251e;
+  background: #f7f8f5;
+  --green: #174c3c;
   --muted: #607069;
-  --line: #dfe4de;
+  --line: #e1e6e0;
   font-size: 14px;
 }
 body {
@@ -169,56 +169,11 @@ dialog {
   width: 36px;
   height: 36px;
 }
-.signin,
 .loading {
   min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: 24px;
-}
-.signin main {
-  width: min(100%, 416px);
-  min-width: 0;
-}
-.signin .panel {
-  padding: 35px;
-  box-shadow: 0 6px 22px #233c2e08;
-}
-.signin .brand {
-  justify-content: center;
-  margin-bottom: 30px;
-  font-size: 1.7rem;
-  color: #154735;
-}
-.signin .brand img {
-  width: 42px;
-  height: 42px;
-}
-.signin h1 {
-  margin-bottom: 7px;
-}
-.signin form {
-  margin-top: 26px;
-  gap: 19px;
-}
-.signin .primary {
-  margin-top: 4px;
-  min-height: 45px;
-  font-size: 1rem;
-}
-.signin .input input {
-  padding-block: 12px;
-}
-.signin main > p {
-  text-align: center;
-  font-size: 0.92rem;
-  margin-top: 22px;
-}
-code {
-  background: #e9ede6;
-  color: var(--green);
-  border-radius: 4px;
-  padding: 3px;
 }
 .error,
 .toast {
@@ -599,9 +554,6 @@ fieldset {
   }
 }
 @media (max-width: 640px) {
-  .signin .panel {
-    padding: 25px;
-  }
   .pair,
   .split {
     grid-template-columns: 1fr;
@@ -739,12 +691,6 @@ fieldset {
   }
 }
 
-:root {
-  background: #f7f8f5;
-  color: #17251e;
-  --green: #174c3c;
-  --line: #e1e6e0;
-}
 .button.primary {
   background: var(--green);
   color: white;
@@ -852,10 +798,10 @@ section.account:not(.panel) {
 }
 .welcome {
   display: grid;
-  grid-template-columns: 1.15fr 1fr;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   gap: 6%;
-  align-items: start;
-  padding: 30px 0 60px;
+  align-items: center;
+  padding-block: 8px 48px;
 }
 .intro {
   gap: 24px;
@@ -866,11 +812,10 @@ section.account:not(.panel) {
   color: var(--green);
 }
 .intro h1 {
-  font-size: clamp(2.35rem, 4.25vw, 3.9rem);
+  font-size: clamp(2.4rem, 4.4vw, 4.2rem);
   letter-spacing: -0.055em;
   line-height: 1.09;
   color: #123f32;
-  max-width: 17ch;
 }
 .intro p {
   font-size: 1.17rem;
@@ -945,12 +890,10 @@ progress::-webkit-progress-value {
 .impact dt {
   font-weight: 550;
 }
-.steps,
-.about {
+.steps {
   padding: 44px 0;
 }
-.steps h2,
-.about h2 {
+.steps h2 {
   font-size: 1.5rem;
 }
 .steps ol {
@@ -968,13 +911,8 @@ progress::-webkit-progress-value {
 .steps svg {
   margin-bottom: 13px;
 }
-.steps p,
-.about p {
+.steps p {
   margin-top: 6px;
-}
-.about {
-  border-top: 1px solid var(--line);
-  gap: 38px;
 }
 .Critical,
 .High,
@@ -1015,9 +953,9 @@ label:has(
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .welcome {
-    grid-template-columns: 1fr;
-    gap: 26px;
-    padding: 0 0 32px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    padding: 0 0 28px;
   }
   .impact div {
     flex-direction: column-reverse;
@@ -1134,16 +1072,6 @@ label:has(
   flex-wrap: wrap;
 }
 
-/* Winter drive */
-.welcome {
-  align-items: center;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  padding-block: 8px 48px;
-}
-.intro h1 {
-  max-width: none;
-  font-size: clamp(2.45rem, 4.5vw, 4.42rem);
-}
 .intro h1 span {
   color: #30745a;
 }
@@ -1444,14 +1372,9 @@ label:has(
 .blocked p {
   color: #643f1a;
 }
-@media (max-width: 960px) {
-  .welcome {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 20px;
-    padding-bottom: 28px;
-  }
+@media (max-width: 920px) {
   .intro h1 {
-    font-size: clamp(2.25rem, 7.8vw, 4rem);
+    font-size: clamp(2rem, 8vw, 4rem);
   }
 }
 @media (max-width: 1120px) {
@@ -1543,7 +1466,6 @@ label:has(
   .job,
   .coverage,
   .comparison,
-  dialog[open],
   .toast {
     animation: arrive 0.23s ease-out;
   }

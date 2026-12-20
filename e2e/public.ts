@@ -35,7 +35,7 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   const click = async (p: Page, name: string) => button(p, name).click();
   const fill = async (p: Page, values: Record<string, string>) => {
     for (const [name, value] of Object.entries(values))
-      await p.locator('[name="' + name + '"]').fill(value);
+      await p.locator(':is(input, textarea)[name="' + name + '"]').fill(value);
   };
   const save = async (p: Page, name: string) => {
     const button = p
@@ -80,6 +80,7 @@ export async function publicJourney(browser: Browser, f: Scenario) {
         ].includes(key)
       )
         await p.screenshot({
+          animations: "disabled",
           path: "test-results/" + key + width + ".png",
           fullPage: true,
         });
@@ -129,6 +130,17 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   });
   await go(d, "");
   await expect(d.getByText("No open appeals right now")).toBeVisible();
+  await expect(d.getByRole("link", { name: "Explore demo" })).toBeInViewport();
+  await d.getByRole("link", { name: "Explore demo" }).press("Enter");
+  await expect(
+    d.getByRole("button", { name: "Explore as Donor" }),
+  ).toBeVisible();
+  await d.goBack();
+  await expect(d.getByText("No open appeals right now")).toBeVisible();
+  await d.goForward();
+  await expect(
+    d.getByRole("button", { name: "Explore as Shelter" }),
+  ).toBeVisible();
   await f.admin("organisation", org);
   await f.admin("collection-points", { ...center, publicDrop: true });
   const need = await f.admin("campaigns", {
@@ -160,6 +172,10 @@ export async function publicJourney(browser: Browser, f: Scenario) {
     await go(d, path);
     if (path.startsWith("needs") || !path)
       await expect(d.getByText("Warm blankets for winter")).toBeVisible();
+    if (!path) {
+      for (const value of [org.email, org.phone, center.address])
+        await expect(d.locator("body")).not.toContainText(value);
+    }
     await sizes(d, path || "home");
   }
   expect(dashboards).toBe(0);
@@ -348,6 +364,8 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   const before = await list("inventory");
   await start(x, "Donor");
   await start(y, "Coordinator");
+  const otherOffers = await (await y.request.get(url + "/api/offers")).json();
+  expect(otherOffers).toHaveLength(5);
   await expect(y.getByText("Compare allocations")).toBeVisible();
   await sizes(y, "coverage");
   await y.getByText("Compare allocations").click();
@@ -371,12 +389,13 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   await expect(compare).toHaveCount(0);
   await expect(y.getByText(/7 × Gloves reserved/)).toBeVisible();
   await expect(
-    y.getByText(/5 × Gloves reserved/).filter({ hasText: "Harbor Place" }),
+    y.getByText(/5 × Gloves reserved/).filter({ hasText: "Udaan Shelter" }),
   ).toBeVisible();
   console.log(
     "Proportional split preview, dismissal, approval and verified reservations passed",
   );
   await go(x, "donate");
+  await expect(x.locator("[name=quantity0]")).toHaveValue("10");
   await fill(x, { quantity0: "10" });
   await click(x, "Continue");
   await fill(x, { address: "Fiction lane", scheduled });
@@ -389,15 +408,15 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   await click(x, "Accept offer");
   await save(x, "Approve schedule");
   expect((await y.request.get(url + "/api/offers")).status()).toBe(200);
-  expect(await (await y.request.get(url + "/api/offers")).json()).toHaveLength(
-    0,
+  expect(await (await y.request.get(url + "/api/offers")).json()).toEqual(
+    otherOffers,
   );
   expect((await x.request.get(url + "/api/organisation")).status()).toBe(403);
   await change(x, "Volunteer");
   await expect(x.locator(".job").first()).toBeVisible();
   await sizes(x, "jobs");
   await go(x, "pickups");
-  await x.locator(".row").filter({ hasText: "Blankets" }).click();
+  await x.locator(".row").filter({ hasText: "10 × Blankets" }).click();
   await save(x, "Claim pickup");
   await click(x, "Record collection");
   await save(x, "Record collection");
@@ -473,7 +492,115 @@ export async function publicJourney(browser: Browser, f: Scenario) {
   await expect(x.getByText(/Step 1\/10/)).toBeVisible();
   await change(x, "Coordinator");
   await go(x, "offers");
+  const seededOffers = x.locator('main a[href^="/offers/"]');
+  await expect(seededOffers).toHaveCount(5);
+  await expect(seededOffers.filter({ hasText: "10 × Blankets" })).toHaveCount(
+    0,
+  );
+  await x.getByLabel("Search", { exact: true }).fill("10 × Blankets");
   await expect(x.getByText("No donations here yet.")).toBeVisible();
+  await x.getByLabel("Search", { exact: true }).fill("");
+  await seededOffers
+    .filter({ hasText: "20 × Blankets" })
+    .filter({ has: x.getByText("pending", { exact: true }) })
+    .click();
+  await click(x, "Accept offer");
+  await save(x, "Approve schedule");
+  await change(x, "Volunteer");
+  await go(x, "pickups");
+  await x.locator(".row").filter({ hasText: "15 × Jackets" }).click();
+  await save(x, "Claim pickup");
+  await x.reload();
+  await x.setViewportSize({ width: 320, height: 568 });
+  await click(x, "Record collection");
+  await expect(x.locator("dialog")).toBeVisible();
+  await x.screenshot({
+    path: "test-results/collection320.png",
+    animations: "disabled",
+  });
+  await x.setViewportSize({ width: 375, height: 812 });
+  await fill(x, { "0-quantity": "14" });
+  await save(x, "Record collection");
+  await save(x, "Submit for inspection");
+  await change(x, "Coordinator");
+  await go(x, "inspections");
+  await x.locator(".row").filter({ hasText: "20 × Blankets" }).click();
+  await click(x, "Inspect items");
+  await fill(x, { "0-Good": "17", "0-Needs cleaning": "2", "0-Damaged": "1" });
+  await save(x, "Approve inspection");
+  const dashboard = await (await x.request.get(url + "/api/dashboard")).json();
+  expect(
+    dashboard.inventory.find(
+      (i: { category: string }) => i.category === "Blankets",
+    ),
+  ).toMatchObject({
+    size: "SINGLE",
+    available: 17,
+    quarantined: 2,
+    rejected: 1,
+  });
+  await change(x, "Volunteer");
+  await go(x, "deliveries");
+  await x.locator(".row").filter({ hasText: "5 × Gloves" }).click();
+  for (const label of [
+    "Claim delivery",
+    "Collect supplies",
+    "Dispatch",
+    "Request confirmation",
+  ])
+    await save(x, label);
+  // Both assignments can require a code. Follow the exact task across roles.
+  const verifyGloves = async (
+    quantity: number,
+    delivered: number,
+    quick: boolean,
+  ) => {
+    const open = async (role: "Shelter" | "Volunteer") => {
+      await change(x, role);
+      if (quick) {
+        const tour = x.getByRole("link", { name: /Quick tour/ });
+        const path = await tour.getAttribute("href");
+        await tour.click();
+        await expect(x).toHaveURL(url + path);
+      } else {
+        await go(x, "deliveries");
+        await x
+          .locator(".row")
+          .filter({ hasText: quantity + " × Gloves" })
+          .click();
+      }
+      await expect(x.locator(".row")).toHaveCount(1);
+      await expect(x.locator(".row b")).toHaveText(quantity + " × Gloves");
+      const action = role === "Shelter" ? "Verify receipt" : "Enter code";
+      await x
+        .locator(".detail")
+        .getByRole("button", { name: action, exact: true })
+        .click();
+      return x.url();
+    };
+    const task = await open("Shelter");
+    await fill(x, { received: String(quantity) });
+    await click(x, "Generate code");
+    const code = await x.locator(".code").innerText();
+    await click(x, "Close");
+    expect(await open("Volunteer")).toBe(task);
+    await fill(x, { code });
+    await save(x, "Confirm delivery");
+    await change(x, "Donor");
+    await go(x, "offers");
+    await seededOffers.filter({ hasText: "40 × Gloves" }).click();
+    await expect(
+      x.getByText(new RegExp(delivered + " confirmed delivered")),
+    ).toBeVisible();
+  };
+  await verifyGloves(10, 16, true);
+  await verifyGloves(5, 21, false);
+  await go(x, "offers");
+  await seededOffers.filter({ hasText: "12 × Socks" }).click();
+  await expect(x.getByText(/10 confirmed delivered/)).toBeVisible();
+  console.log(
+    "Delhi demo intake, inspection, dispatch, quick verification and donor tracking passed",
+  );
   await click(x, "Exit demo");
   await expect(x).toHaveURL(url + "/");
   expect(await list("inventory")).toEqual(before);

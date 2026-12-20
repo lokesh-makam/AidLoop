@@ -72,7 +72,7 @@ export function reports(app: Express) {
           : r,
       );
     res
-      .attachment(key + ".csv")
+      .attachment("Sahaay-" + key + ".csv")
       .type("text/csv")
       .send(
         [

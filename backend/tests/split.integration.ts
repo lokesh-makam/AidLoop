@@ -34,8 +34,10 @@ test("a proportional reservation is scoped, reviewed and atomic", async (t) => {
   await a("demo/switch", { role: "Volunteer" });
   await a(path, { token: split.token }, 403);
   await a("demo/switch", { role: "Coordinator" });
+  const gloves = (d: { inventory: Stock[] }) =>
+    d.inventory.find((i) => i.category === "Gloves")!;
   const before = await a("dashboard");
-  assert.equal(before.inventory[0].available, 12);
+  assert.equal(gloves(before).available, 12);
   const results = await Promise.allSettled([
     a(path, { token: split.token }),
     a(path, { token: split.token }),
@@ -48,21 +50,35 @@ test("a proportional reservation is scoped, reviewed and atomic", async (t) => {
     409,
   );
   const after = await a("dashboard");
-  const stock: Stock = after.inventory[0];
+  const stock: Stock = gloves(after);
   assert.deepEqual([stock.available, stock.reserved], [0, 17]);
+  const history = (await a("movements?limit=100")).items;
   for (const line of split.lines) {
     const entries = after.allocations.filter(
       (v: Allocation) => v.requestId === line.requestId,
     );
     assert.equal(entries.length, 1);
     assert.equal(entries[0].quantity, line.sources[0].quantity);
+    const request = after.requests.find(
+      (r: { id: string }) => r.id === line.requestId,
+    );
+    assert.equal(request.committed, entries[0].quantity);
+    assert.equal(
+      history.filter(
+        (m: { entity: string; destination: string; quantity: number }) =>
+          m.entity === entries[0].id &&
+          m.destination === "reserved" &&
+          m.quantity === entries[0].quantity,
+      ).length,
+      1,
+    );
     assert.equal(entries[0].parts[0].quantity, entries[0].quantity);
   }
   assert.deepEqual(
     (await plans()).map((p) => p.shortage),
     [7, 5],
   );
-  assert.equal((await other("dashboard")).inventory[0].available, 12);
+  assert.equal(gloves(await other("dashboard")).available, 12);
   assert.equal(
     updates,
     0,

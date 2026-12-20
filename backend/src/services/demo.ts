@@ -1,7 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Express, CookieOptions } from "express";
 import { z } from "zod";
-import { roles, type Role, type User } from "../../../shared/model";
+import {
+  roles,
+  organisation,
+  point,
+  place,
+  type Role,
+  type User,
+} from "../../../shared/model";
 import {
   demoScope,
   Tx,
@@ -17,42 +24,69 @@ import {
 import { allowed, check } from "../errors";
 import { Operation } from "./operations";
 import { pickups } from "./collection";
-import { campaigns } from "./offers";
+import { campaigns, offers } from "./offers";
 import { requests, allocations } from "./requests";
 import { recommendations } from "./planner";
 import { deliveries } from "./deliveries";
 
 async function seed() {
-  const tx = new Tx(),
-    city = "Northport",
-    contact = "desk@example.org";
+  const tx = new Tx();
+  const city = "Delhi";
+  const contact = "desk@example.org";
   const location = {
     city,
     contact,
     active: true,
-    contactPerson: "Reese",
-    latitude: 40,
-    longitude: -73,
+    contactPerson: "Relief desk",
   };
-  const points = ["Mill Street", "North Quay", "Cedar Park"].map((name, i) => ({
-    ...row(),
-    ...location,
-    longitude: -73 + i / 10,
-    name,
-    address: i + 1 + " Relief Way",
-    postalCode: "00100",
-    hours: "09:00–17:00",
-    publicDrop: true,
-  }));
-  const shelters = ["River House", "Orchard Lodge", "Harbor Place"].map(
-    (name, i) => ({
+  const points = [
+    [
+      "Central Collection Centre",
+      "Community hall, Karol Bagh",
+      "110005",
+      28.65,
+      77.19,
+    ],
+    [
+      "North Collection Centre",
+      "Supply depot, Model Town",
+      "110009",
+      28.71,
+      77.19,
+    ],
+    [
+      "Community Donation Point",
+      "Community hall, Lajpat Nagar",
+      "110024",
+      28.57,
+      77.24,
+    ],
+  ] as const;
+  const warehouses = points.map(
+    ([name, address, postalCode, latitude, longitude]) => ({
       ...row(),
-      ...location,
-      name,
-      address: i + 4 + " Example Lane",
+      ...point.parse({
+        ...location,
+        name,
+        address,
+        postalCode,
+        latitude,
+        longitude,
+        hours: "09:00–18:00",
+        publicDrop: true,
+      }),
     }),
   );
-  for (const p of points) tx.put("collection-points", p);
+  const sites = [
+    ["Nayi Disha Shelter", "Relief block, Paharganj", 28.64, 77.21],
+    ["Yamuna Night Shelter", "Community block, Kashmere Gate", 28.67, 77.23],
+    ["Udaan Shelter", "Relief block, Civil Lines", 28.68, 77.22],
+  ] as const;
+  const shelters = sites.map(([name, address, latitude, longitude]) => ({
+    ...row(),
+    ...place.parse({ ...location, name, address, latitude, longitude }),
+  }));
+  for (const p of warehouses) tx.put("collection-points", p);
   for (const s of shelters) tx.put("shelters", s);
   function person(role: Role, name: string, shelter = shelters[0]) {
     const user = {
@@ -65,33 +99,48 @@ async function seed() {
       shelterId: role === "Shelter" ? shelter.id : undefined,
       profile:
         role === "Donor"
-          ? { name, phone: "+12025550122", city, locality: "Park" }
+          ? {
+              name,
+              phone: "+91000000000" + (name === "Diya" ? "1" : "2"),
+              city,
+              locality: name === "Diya" ? "Karol Bagh" : "Model Town",
+            }
           : undefined,
     };
     tx.put("users", user);
     return user;
   }
-  const c = person("Coordinator", "Jess"),
-    s = person("Shelter", "Rory"),
-    v = person("Volunteer", "Jamie"),
-    d = person("Donor", "Kai");
-  for (const name of ["Ben", "Mira", "Jo", "Ari"]) person("Volunteer", name);
-  person("Donor", "Maya");
+  const c = person("Coordinator", "Neha"),
+    s = person("Shelter", "Ravi"),
+    v = person("Volunteer", "Kabir"),
+    d = person("Donor", "Diya"),
+    second = person("Donor", "Meera");
+  person("Volunteer", "Aditi");
+  person("Volunteer", "Arjun");
   const neighbors = [
-    person("Shelter", "Eli", shelters[1]),
-    person("Shelter", "Sam", shelters[2]),
+    person("Shelter", "Isha", shelters[1]),
+    person("Shelter", "Aman", shelters[2]),
   ];
   tx.put("organisation", {
     ...row("profile"),
-    name: "Northport Winter Relief",
-    city,
-    phone: "+12025550123",
-    email: contact,
-    description: "Fictional winter distribution team",
-    areas: "Harbor and Park",
-    pickup: true,
-    general: true,
-    categories: ["Blankets", "Jackets", "Gloves", "Socks"],
+    ...organisation.parse({
+      name: "Sahaay Winter Relief",
+      city,
+      phone: "+910000000000",
+      email: contact,
+      description: "Fictional winter relief team serving Delhi shelters.",
+      areas: "Central, North and South Delhi",
+      pickup: true,
+      general: true,
+      categories: [
+        "Blankets",
+        "Jackets",
+        "Gloves",
+        "Socks",
+        "Sweaters",
+        "Caps",
+      ],
+    }),
   });
   await tx.commit();
   async function run<T>(m: User, fn: (op: Operation) => Promise<T>) {
@@ -114,46 +163,80 @@ async function seed() {
         category,
       }),
     );
-  for (const [index, category] of ["Gloves", "Jackets", "Socks"].entries()) {
-    const item = { category, quantity: 40 },
-      pointId = points[0].id;
-    const id = await run(c, (op) =>
-      pickups(op, undefined, undefined, {
-        donor: "Maya",
-        area: "Harbor",
-        city,
-        contact,
-        address: "1 Example Street",
+  // Use the same offer, custody and inspection transactions as a live donation.
+  async function intake(
+    donor: typeof d,
+    category: string,
+    quantity: number,
+    stage: "pending" | "open" | "inspection" | "inspected",
+    pointId: string,
+    cleaning = 0,
+    damaged = 0,
+  ) {
+    // The guided donor and shelter leave size blank. Keep these lots distinct.
+    const item = {
+      category,
+      quantity,
+      size: category === "Blankets" ? "SINGLE" : "",
+      condition: "Good",
+    };
+    const { phone, locality } = donor.profile!;
+    const early = stage === "inspection" || stage === "inspected";
+    const offer = await run(donor, (op) =>
+      offers(op, undefined, undefined, {
         items: [item],
-        pickupAt: future(2),
+        method: "Pickup",
+        city,
+        contact: phone,
+        area: locality,
+        address: "Community room, Block B, " + locality,
+        scheduled: future(early ? 1 / 24 : 1),
+        notes: early ? "Donor agreed to early collection." : "",
       }),
     );
-    if (index === 2) continue;
+    if (stage === "pending") return;
+    await run(c, (op) => offers(op, offer, "accept", { version: 1, pointId }));
+    if (stage === "open") return;
+    const id = (await get("offers", offer))!.taskId!;
     await run(v, (op) => pickups(op, id, "claim", {}));
     await run(v, (op) =>
-      pickups(op, id, "collect", {
-        lines: [{ ...item, pointId, condition: "Good" }],
-      }),
+      pickups(op, id, "collect", { lines: [{ ...item, pointId }] }),
     );
     await run(v, (op) => pickups(op, id, "submit", {}));
-    if (!index)
-      await run(c, (op) =>
-        pickups(op, id, "inspect", {
-          inspection: [
-            {
-              quantity: 40,
-              counts: { Good: 35, New: 0, Damaged: 0, "Needs cleaning": 5 },
+    if (stage === "inspection") return;
+    await run(c, (op) =>
+      pickups(op, id, "inspect", {
+        inspection: [
+          {
+            quantity,
+            counts: {
+              Good: quantity - cleaning - damaged,
+              New: 0,
+              Damaged: damaged,
+              "Needs cleaning": cleaning,
             },
-          ],
-        }),
-      );
+          },
+        ],
+      }),
+    );
   }
-  let quick = "";
-  for (const quantity of [8, 10, 5]) {
+  const [central, north, community] = warehouses;
+  await intake(d, "Gloves", 40, "inspected", central.id, 5);
+  await intake(d, "Socks", 12, "inspected", community.id, 1, 1);
+  await intake(second, "Blankets", 20, "inspection", north.id);
+  await intake(second, "Jackets", 15, "open", north.id);
+  await intake(d, "Blankets", 20, "pending", central.id);
+
+  async function shipment(
+    category: string,
+    quantity: number,
+    stage: "open" | "waiting" | "received",
+    received = quantity,
+  ) {
     const request = await run(s, (op) =>
       requests(op, undefined, undefined, {
         quantity,
-        category: "Gloves",
+        category,
         priority: "Normal",
         due: future(3),
       }),
@@ -165,7 +248,6 @@ async function seed() {
     await run(c, (op) =>
       allocations(op, request, "approve", { token: proposal.token }),
     );
-    if (quantity === 5) continue;
     const allocationId = (await list("allocations")).find(
       (a) => a.requestId === request,
     )!.id;
@@ -173,6 +255,7 @@ async function seed() {
       deliveries(op, undefined, undefined, { allocationId }),
     );
     check(typeof created === "string");
+    if (stage === "open") return created;
     for (const action of [
       "claim",
       "collect",
@@ -180,17 +263,21 @@ async function seed() {
       "request-confirmation",
     ])
       await run(v, (op) => deliveries(op, created, action, {}));
-    if (quantity === 10) quick = created;
-    else {
+    if (stage === "received") {
       const result = await run(s, (op) =>
-        deliveries(op, created, "generate-code", { received: 6 }),
+        deliveries(op, created, "generate-code", { received }),
       );
       check(typeof result === "object");
       await run(v, (op) =>
         deliveries(op, created, "confirm", { code: result.code }),
       );
     }
+    return created;
   }
+  await shipment("Socks", 10, "received");
+  await shipment("Gloves", 8, "received", 6);
+  const quick = await shipment("Gloves", 10, "waiting");
+  await shipment("Gloves", 5, "open");
   // Independent of the guided blanket journey. Twelve gloves remain for two shelters.
   for (const [i, rep] of neighbors.entries()) {
     const id = await run(rep, (op) =>
@@ -225,6 +312,7 @@ async function journey(session: DemoSession) {
     .filter(
       (o) =>
         o.donorId === session.identities.Donor &&
+        o.createdAt >= session.seededAt &&
         o.method === "Pickup" &&
         o.items.some((i) => i.category === "Blankets") &&
         !["CANCELLED", "REJECTED"].includes(o.status),
@@ -311,7 +399,8 @@ async function journey(session: DemoSession) {
     );
   const delivery = "/deliveries/" + d.id;
   if (d.status === "AWAITING_CONFIRMATION") {
-    if (await get("otp", d.id))
+    const challenge = await get("otp", d.id);
+    if (challenge && challenge.expires > Date.now() && challenge.attempts < 5)
       return step(9, "Volunteer", "Enter the code from the shelter.", delivery);
     return step(
       9,

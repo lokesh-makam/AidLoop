@@ -21,14 +21,8 @@ import {
 import { api, Failure, useApp } from "./api";
 import { Field, Form, PickupForm, Inspect } from "./Forms";
 import { Needs, useNeeds, useProfile } from "./Public";
-import { item, date, words } from "./format";
+import { item, date, words, localTime } from "./format";
 import { Empty } from "./Records";
-const local = (value: string) => {
-  const d = new Date(value);
-  return new Date(+d - d.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
-};
 const iso = (s: string) => new Date(s).toISOString();
 export function useOffers() {
   const { user } = useApp();
@@ -87,6 +81,11 @@ function Wizard({
     [need, select] = useState(initial),
     [error, fail] = useState(""),
     [draft, review] = useState<import("zod").infer<typeof offerInput>>();
+  const [demoTime] = useState(() =>
+    user.demo
+      ? localTime(new Date(Date.now() + 86400000).toISOString())
+      : undefined,
+  );
   const c = campaigns.find((x) => x.id === need);
   const [categories, category] = useState<Record<number, string>>({
     0: c?.category ?? org.categories[0],
@@ -200,6 +199,7 @@ function Wizard({
                   type="number"
                   min={1}
                   max={1000000}
+                  value={user.demo && !need && i === 0 ? 10 : undefined}
                 />
                 <Field
                   name={"size" + i}
@@ -262,7 +262,13 @@ function Wizard({
                 value={p && "locality" in p ? p.locality : ""}
               />
               <Field name="city" title="City" value={p?.city} />
-              <Field name="address" title="Private pickup address" />
+              <Field
+                name="address"
+                title="Private pickup address"
+                value={
+                  user.demo ? "Community room, Block B, Karol Bagh" : undefined
+                }
+              />
               <Field name="notes" title="Collection instructions" optional />
             </>
           ) : (
@@ -282,6 +288,7 @@ function Wizard({
           )}
           <Field
             name="scheduled"
+            value={demoTime}
             title={
               home
                 ? "Preferred pickup date and time"
@@ -524,7 +531,8 @@ export function Offers({ id }: { id?: string }) {
               {ref(o.id)} · {summary(o)}
               <small>
                 {admin && o.donor + " · "}
-                {o.campaignTitle} · Submitted {date(o.createdAt)}
+                {o.campaignTitle ?? "General donation"} · Submitted{" "}
+                {date(o.createdAt)}
               </small>
               <small>
                 {o.method} · {o.method === "Pickup" ? o.area : o.destination} ·{" "}
@@ -609,7 +617,7 @@ function Review({ o }: { o: Offer }) {
                         name="scheduled"
                         title="Scheduled time"
                         type="datetime-local"
-                        value={local(o.scheduled)}
+                        value={localTime(o.scheduled)}
                       />
                     </Form>,
                   )
@@ -762,7 +770,7 @@ export function Campaigns() {
           name="due"
           title="Required by"
           type="datetime-local"
-          value={v && local(v.due)}
+          value={v && localTime(v.due)}
         />
       </Form>,
     );

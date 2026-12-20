@@ -1,5 +1,5 @@
 {
-  "name": "@blanket-run/backend",
+  "name": "@sahaay/backend",
   "type": "module",
   "private": true,
   "dependencies": {

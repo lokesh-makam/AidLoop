@@ -14,3 +14,9 @@ test-results/
 *.zip
 __MACOSX/
 .data/
+.vscode/
+.idea/
+.aws/
+playwright/.auth/
+coverage/
+*.tsbuildinfo
